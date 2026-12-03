@@ -4,11 +4,14 @@ package com.plateengine.core
 object PlateRules {
     val REGIONS = listOf("서울", "부산", "대구", "인천", "광주", "대전", "울산", "세종", "경기", "강원",
         "충북", "충남", "전북", "전남", "경북", "경남", "제주")
+    private const val PRIVATE = "가나다라마거너더러머버서어저고노도로모보소오조구누두루무부수우주"
     private const val COMMERCIAL = "바사아자배"
     private const val RENTAL = "하허호"
+    /** 번호판 가운데 한글은 이 40자만 쓴다 (앞 숫자 2~3자리 + 한글 1자 + 뒤 숫자 4자리) */
+    const val PLATE_HANGUL = PRIVATE + COMMERCIAL + RENTAL
 
     private val PLATE_RE = Regex(
-        "^(" + REGIONS.joinToString("|") + ")?(\\d{2,3})([가-힣])(\\d{4})$"
+        "^(" + REGIONS.joinToString("|") + ")?(\\d{2,3})([" + PLATE_HANGUL + "])(\\d{4})$"
     )
 
     data class Parsed(

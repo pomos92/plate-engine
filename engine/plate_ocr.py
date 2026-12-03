@@ -5,6 +5,7 @@ import os
 import numpy as np
 import onnxruntime as ort
 
+from . import plate_rules
 from .ocr_prep import prep_plate
 
 
@@ -14,6 +15,9 @@ class PlateOCR:
         with open(os.path.splitext(model_path)[0] + "_chars.json", encoding="utf-8") as f:
             meta = json.load(f)
         self.chars, self.blank = meta["chars"], meta["blank"]
+        idx = {c: i + 1 for i, c in enumerate(self.chars)}  # 모델 출력 번호 (0 = blank)
+        self.digit_ids = [idx[c] for c in "0123456789"]
+        self.hangul_ids = [idx[c] for c in plate_rules.PLATE_HANGUL if c in idx]
 
     def read(self, plate_bgr, two_line=None):
         """(문자열, 신뢰도 0~1) 반환."""
@@ -22,10 +26,43 @@ class PlateOCR:
         e = np.exp(logits - logits.max(0, keepdims=True))
         p = e / e.sum(0, keepdims=True)
         ids, conf = p.argmax(0), p.max(0)
-        text, confs, prev = [], [], -1
-        for i, c in zip(ids, conf):
-            if i != prev and i != self.blank:
-                text.append(self.chars[i - 1]); confs.append(c)
+        text, confs, spans, prev = [], [], [], -1
+        for t, (i, c) in enumerate(zip(ids, conf)):
+            if i != self.blank and i == prev:
+                spans[-1].append(t)
+            elif i != self.blank:
+                text.append(self.chars[i - 1]); confs.append(c); spans.append([t])
             prev = i
-        score = float(np.exp(np.mean(np.log(np.array(confs) + 1e-6)))) if confs else 0.0
-        return "".join(text), score
+        text = "".join(text)
+        if plate_rules.parse(text) is None:
+            fixed = self._fit_format(p, spans, text)
+            if fixed is not None:
+                return fixed
+        return text, _geo(confs)
+
+    def _fit_format(self, p, spans, raw):
+        """글자 수는 맞는데 형식이 틀린 경우(예: 한글 자리에 숫자, 숫자 자리에 '울'),
+        각 글자 자리에서 규칙상 올 수 있는 글자 중 가장 그럴듯한 것으로 바꿔 읽는다.
+        번호판 규칙: 앞 숫자 2~3자리 + 한글 1자(정해진 40자) + 뒤 숫자 4자리."""
+        n = len(spans)
+        if n not in (7, 8):
+            return None
+        text, confs = [], []
+        for k, frames in enumerate(spans):
+            allowed = self.hangul_ids if k == n - 5 else self.digit_ids
+            sub = p[np.ix_(allowed, frames)]              # (허용 글자, 프레임)
+            best = np.unravel_index(sub.argmax(), sub.shape)
+            text.append(self.chars[allowed[best[0]] - 1]); confs.append(sub[best])
+        # 엉뚱한 곳을 번호판으로 만들어 버리지 않도록, 두 글자까지만 그리고 바꾼 글자가 어느 정도 확실할 때만 고친다
+        fixed = [c for a, b, c in zip(text, raw, confs) if a != b]
+        if len(fixed) > MAX_FIXES or any(c < MIN_FIX_PROB for c in fixed):
+            return None
+        return "".join(text), _geo(confs)
+
+
+MAX_FIXES = 2
+MIN_FIX_PROB = 0.2
+
+
+def _geo(confs):
+    return float(np.exp(np.mean(np.log(np.array(confs) + 1e-6)))) if len(confs) else 0.0

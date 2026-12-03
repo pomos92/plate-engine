@@ -11,6 +11,7 @@ COMMERCIAL_HANGUL = list("바사아자배")
 RENTAL_HANGUL = list("하허호")
 SPECIAL_HANGUL = ["육", "해", "공", "국", "합", "외교", "영사", "준외", "준영", "대표", "협정"]
 
+# 번호판 가운데 한글은 이 40자만 쓴다 (앞 숫자 2~3자리 + 한글 1자 + 뒤 숫자 4자리)
 PLATE_HANGUL = PRIVATE_HANGUL + COMMERCIAL_HANGUL + RENTAL_HANGUL
 
 def charset():
@@ -21,7 +22,7 @@ def charset():
 
 PLATE_RE = re.compile(
     r"^(?P<region>" + "|".join(REGIONS) + r")?"
-    r"(?P<type>\d{2,3})(?P<hangul>[가-힣])(?P<serial>\d{4})$"
+    r"(?P<type>\d{2,3})(?P<hangul>[" + "".join(PLATE_HANGUL) + r"])(?P<serial>\d{4})$"
 )
 
 
