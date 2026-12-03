@@ -22,43 +22,89 @@ class PlateOcr(modelBytes: ByteArray, charsJson: String) : AutoCloseable {
     private val session: OrtSession = env.createSession(modelBytes, OrtSession.SessionOptions())
     private val chars: List<String>
     private val blank: Int
+    private val digitIds: List<Int>
+    private val hangulIds: List<Int>
 
     init {
         // {"blank": 0, "chars": ["0", ...], "input": [...]} 를 의존성 없이 파싱
         blank = Regex("\"blank\"\\s*:\\s*(\\d+)").find(charsJson)!!.groupValues[1].toInt()
         val arr = Regex("\"chars\"\\s*:\\s*\\[(.*?)]", RegexOption.DOT_MATCHES_ALL).find(charsJson)!!.groupValues[1]
         chars = Regex("\"((?:\\\\.|[^\"\\\\])*)\"").findAll(arr).map { unescape(it.groupValues[1]) }.toList()
+        digitIds = "0123456789".map { chars.indexOf(it.toString()) + 1 }
+        hangulIds = PlateRules.PLATE_HANGUL.map { chars.indexOf(it.toString()) + 1 }.filter { it > 0 }
     }
 
     data class Result(val text: String, val confidence: Double)
 
-    fun read(plateBgr: Mat, twoLine: Boolean? = null): Result {
+    /**
+     * @param hangul 번호판 색으로 가운데 한글을 좁힐 수 있을 때 그 글자들 (예: 노란 번호판 = 바사아자배).
+     *               이때는 형식에 맞게 한 글자를 더 과감하게 고친다.
+     */
+    fun read(plateBgr: Mat, twoLine: Boolean? = null, hangul: String? = null): Result {
         val input = prep(plateBgr, twoLine)
         OnnxTensor.createTensor(env, FloatBuffer.wrap(input), longArrayOf(1, 1, OCR_H.toLong(), OCR_W.toLong())).use { t ->
             session.run(mapOf("image" to t)).use { out ->
                 @Suppress("UNCHECKED_CAST")
                 val logits = (out[0].value as Array<Array<FloatArray>>)[0] // [C][T]
-                return decode(logits)
+                return decode(logits, hangul)
             }
         }
     }
 
-    private fun decode(logits: Array<FloatArray>): Result {
+    private fun decode(logits: Array<FloatArray>, hangul: String? = null): Result {
         val C = logits.size; val T = logits[0].size
-        val sb = StringBuilder(); val confs = ArrayList<Double>()
+        // 프레임별 확률 (softmax)
+        val p = Array(C) { DoubleArray(T) }
+        for (t in 0 until T) {
+            var mx = Float.NEGATIVE_INFINITY
+            for (c in 0 until C) if (logits[c][t] > mx) mx = logits[c][t]
+            var sum = 0.0
+            for (c in 0 until C) { val e = exp((logits[c][t] - mx).toDouble()); p[c][t] = e; sum += e }
+            for (c in 0 until C) p[c][t] /= sum
+        }
+        val sb = StringBuilder(); val confs = ArrayList<Double>(); val spans = ArrayList<MutableList<Int>>()
         var prev = -1
         for (t in 0 until T) {
-            var mx = Float.NEGATIVE_INFINITY; var arg = 0
-            for (c in 0 until C) if (logits[c][t] > mx) { mx = logits[c][t]; arg = c }
-            var sum = 0.0
-            for (c in 0 until C) sum += exp((logits[c][t] - mx).toDouble())
-            val p = 1.0 / sum
-            if (arg != prev && arg != blank) { sb.append(chars[arg - 1]); confs.add(p) }
+            var arg = 0
+            for (c in 1 until C) if (p[c][t] > p[arg][t]) arg = c
+            if (arg != blank && arg == prev) spans.last().add(t)
+            else if (arg != blank) { sb.append(chars[arg - 1]); confs.add(p[arg][t]); spans.add(mutableListOf(t)) }
             prev = arg
         }
-        val score = if (confs.isEmpty()) 0.0 else exp(confs.map { ln(it + 1e-6) }.average())
-        return Result(sb.toString(), score)
+        val text = sb.toString()
+        if (hangul != null) {
+            if (PlateRules.parse(text) != null && hangul.indexOf(text[text.length - 5]) >= 0) return Result(text, geo(confs))
+            val ids = hangul.map { chars.indexOf(it.toString()) + 1 }.filter { it > 0 }
+            return fitFormat(p, spans, text, ids, maxFixes = 1, minProb = 0.0) ?: Result(text, geo(confs))
+        }
+        if (PlateRules.parse(text) == null) fitFormat(p, spans, text)?.let { return it }
+        return Result(text, geo(confs))
     }
+
+    /**
+     * 글자 수는 맞는데 형식이 틀린 경우(예: 한글 자리에 숫자, 숫자 자리에 '울'),
+     * 각 자리에서 규칙상 올 수 있는 글자 중 가장 그럴듯한 것으로 바꿔 읽는다.
+     * 번호판 규칙: 앞 숫자 2~3자리 + 한글 1자(정해진 40자) + 뒤 숫자 4자리. (Python plate_ocr.py 와 동일)
+     */
+    private fun fitFormat(p: Array<DoubleArray>, spans: List<List<Int>>, raw: String, hangul: List<Int> = hangulIds,
+                          maxFixes: Int = MAX_FIXES, minProb: Double = MIN_FIX_PROB): Result? {
+        val n = spans.size
+        if (n != 7 && n != 8) return null
+        val sb = StringBuilder(); val confs = ArrayList<Double>()
+        for ((k, frames) in spans.withIndex()) {
+            val allowed = if (k == n - 5) hangul else digitIds
+            var bestId = allowed[0]; var bestP = -1.0
+            for (id in allowed) for (t in frames) if (p[id][t] > bestP) { bestP = p[id][t]; bestId = id }
+            sb.append(chars[bestId - 1]); confs.add(bestP)
+        }
+        val text = sb.toString()
+        // 엉뚱한 곳을 번호판으로 만들어 버리지 않도록, 두 글자까지만 그리고 바꾼 글자가 어느 정도 확실할 때만 고친다
+        val fixed = text.indices.filter { text[it] != raw[it] }
+        if (fixed.size > maxFixes || fixed.any { confs[it] < minProb }) return null
+        return Result(text, geo(confs))
+    }
+
+    private fun geo(confs: List<Double>) = if (confs.isEmpty()) 0.0 else exp(confs.map { ln(it + 1e-6) }.average())
 
     override fun close() { session.close() }
 
@@ -66,6 +112,8 @@ class PlateOcr(modelBytes: ByteArray, charsJson: String) : AutoCloseable {
         const val OCR_H = 40
         const val OCR_W = 192
         const val TWO_LINE_ASPECT = 3.0
+        const val MAX_FIXES = 2
+        const val MIN_FIX_PROB = 0.2
 
         private fun unescape(s: String): String =
             Regex("\\\\u([0-9a-fA-F]{4})").replace(s.replace("\\\"", "\"")) { it.groupValues[1].toInt(16).toChar().toString() }

@@ -21,8 +21,8 @@ for f in sorted(glob.glob(os.path.join(sys.argv[1], "*.jpg"))):
     py = eng.analyze(im)
     del eng.detector.detect
     kt = json.loads(subprocess.run([BIN, models, ip, dp], capture_output=True, text=True).stdout)
-    pn = [(v["plate"] or {}).get("number") for v in py["vehicles"]]
-    kn = [(v["plate"] or {}).get("number") for v in kt["vehicles"]]
+    pn = [((v["plate"] or {}).get("number"), (v["plate"] or {}).get("plate_color")) for v in py["vehicles"]]
+    kn = [((v["plate"] or {}).get("number"), (v["plate"] or {}).get("plate_color")) for v in kt["vehicles"]]
     n += 1; same += pn == kn
     print("same" if pn == kn else "DIFF", os.path.basename(f), pn, kn)
 print(f"{same}/{n} identical")

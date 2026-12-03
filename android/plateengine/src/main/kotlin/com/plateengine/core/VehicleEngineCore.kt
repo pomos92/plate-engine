@@ -14,10 +14,10 @@ data class PlateInfo(
     val validFormat: Boolean,
     val confidence: Double,
     val box: Box,
-    /** 흰색 / 파란색(전기차) / 노란색(사업용) / 녹색(구형) / 알 수 없음 */
+    /** 흰색 / 파란색(전기차) / 노란색(영업용) / 녹색(구형) / 알 수 없음 */
     val plateColor: String,
     val region: String?,
-    /** 자가용 / 사업용 / 렌터카 (형식이 맞을 때만) */
+    /** 자가용 / 영업용 / 렌터카 (형식이 맞을 때만) */
     val usage: String?,
 )
 
@@ -51,7 +51,7 @@ data class AnalyzeResult(val width: Int, val height: Int, val vehicles: List<Veh
 class VehicleEngineCore(private val ocr: PlateOcr) {
 
     private class PlateHit(val text: String, val conf: Double, val parsed: PlateRules.Parsed?, val box: Box,
-                           val score: Double, val crop: Mat)
+                           val score: Double, val crop: Mat, val two: Boolean? = null)
 
     /** 조각 하나를 읽어 지금까지 최고 결과와 비교. 애매한 비율은 1줄/2줄 둘 다 읽어 본다. */
     private fun tryCrop(crop: Mat, box: Box, best0: PlateHit?, modes0: List<Boolean?>? = null): PlateHit? {
@@ -64,7 +64,7 @@ class VehicleEngineCore(private val ocr: PlateOcr) {
             val parsed = PlateRules.parse(r.text)
             // 형식이 맞으면 가산점, 글자가 잘려 짧아진 결과보다 온전한 결과를 우선
             val score = r.confidence + if (parsed != null) 1.0 + 0.03 * r.text.length else 0.0
-            if (best == null || score > best.score) best = PlateHit(r.text, r.confidence, parsed, box, score, crop)
+            if (best == null || score > best.score) best = PlateHit(r.text, r.confidence, parsed, box, score, crop, two)
         }
         return best
     }
@@ -120,13 +120,25 @@ class VehicleEngineCore(private val ocr: PlateOcr) {
         val out = vs.map { v ->
             val box = Box(max(0, v.box.x0), max(0, v.box.y0), min(W, v.box.x1), min(H, v.box.y1))
             val crop = MatUtil.crop(bgr, box.x0, box.y0, box.x1, box.y1) ?: Mat()
-            val plate = readPlate(bgr, box)
+            var plate = readPlate(bgr, box)
             val local = plate?.box?.offset(-box.x0, -box.y0)
             val color = VehicleColor.classify(crop, local, bgr)
-            val plateColor = if (plate != null) VehicleColor.plateColor(plate.crop) else "unknown"
+            val plateColor = if (plate != null) VehicleColor.plateColor(plate.crop, bgr) else "unknown"
+            if (plate != null && plateColor == "yellow") plate = rereadCommercial(plate)
             compose(v, box, plate, plateColor, color)
         }
         return AnalyzeResult(W, H, out)
+    }
+
+    /**
+     * 노란 번호판은 영업용(택시·버스·화물)이라 가운데 한글이 바·사·아·자·배 중 하나다.
+     * 그 글자들 안에서 다시 골라 읽는다 (예: '아'를 '0'으로 잘못 읽은 경우). Python 과 동일.
+     */
+    private fun rereadCommercial(p: PlateHit): PlateHit {
+        val r = ocr.read(p.crop, p.two, PlateRules.COMMERCIAL)
+        val parsed = PlateRules.parse(r.text) ?: return p
+        if (r.text == p.text) return p
+        return PlateHit(r.text, r.confidence, parsed, p.box, p.score, p.crop, p.two)
     }
 
     private fun compose(v: Detection, box: Box, plate: PlateHit?, plateColor: String,
@@ -159,7 +171,7 @@ class VehicleEngineCore(private val ocr: PlateOcr) {
             Triple(0.25, 0.3, 0.0), Triple(0.05, 0.05, -0.08), Triple(0.05, 0.05, 0.08),
         )
         val VEHICLE_LABELS = mapOf("car" to "승용", "truck" to "트럭", "bus" to "버스", "motorcycle" to "이륜차")
-        val PLATE_COLOR_KO = mapOf("white" to "흰색", "ev" to "파란색(전기차)", "yellow" to "노란색(사업용)",
+        val PLATE_COLOR_KO = mapOf("white" to "흰색", "ev" to "파란색(전기차)", "yellow" to "노란색(영업용)",
             "green" to "녹색(구형)", "unknown" to "알 수 없음")
     }
 }

@@ -14,7 +14,7 @@ from engine.engine import VehicleEngine
 
 SPOTS = {"2.png": [(160, 742, 316, 772), (796, 738, 936, 768), (1340, 726, 1470, 754)],
          "3.png": [(160, 512, 316, 542), (796, 508, 936, 538), (1340, 496, 1470, 524)]}
-COLOR_KO = {"white": "흰색", "ev": "파란색(전기차)", "yellow": "노란색(사업용)"}
+COLOR_KO = {"white": "흰색", "ev": "파란색(전기차)", "yellow": "노란색(영업용)"}
 
 def main(trials=8, seed=3):
     random.seed(seed); np.random.seed(seed)
