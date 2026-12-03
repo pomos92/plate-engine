@@ -27,7 +27,10 @@ for i in range(1200):
     img=np.clip(img+np.random.normal(0,6,img.shape),0,255).astype(np.uint8)
     bgr=cv2.cvtColor(img,cv2.COLOR_RGB2BGR)
     s=random.uniform(0.15,0.5); bgr=cv2.resize(bgr,None,fx=s,fy=s,interpolation=cv2.INTER_AREA)
-    got=classify_plate_color(bgr)
+    # 같은 조명을 받은 주변 장면(회색 도로·건물): 사진 전체 색감과 비교하는 판별용
+    scene=np.full((60,80,3),random.uniform(90,200),np.float32)*wb*random.uniform(0.35,1.25)
+    scene=cv2.cvtColor(np.clip(scene+np.random.normal(0,6,scene.shape),0,255).astype(np.uint8),cv2.COLOR_RGB2BGR)
+    got=classify_plate_color(bgr, scene)
     conf[(want,got)]=conf.get((want,got),0)+1
 for w in ['white','ev','yellow']:
     tot=sum(v for (a,b),v in conf.items() if a==w)

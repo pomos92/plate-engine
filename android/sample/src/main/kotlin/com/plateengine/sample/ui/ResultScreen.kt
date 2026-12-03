@@ -325,7 +325,7 @@ private fun InfoRow(icon: ImageVector, label: String, value: String, swatch: Col
 }
 
 private fun plateColorLabel(k: PlateKind) = when (k) {
-    PlateKind.EV -> "파란색"; PlateKind.YELLOW -> "노란색 (사업용)"; PlateKind.GREEN -> "녹색 (구형)"; PlateKind.WHITE -> "흰색"
+    PlateKind.EV -> "파란색 (전기차)"; PlateKind.YELLOW -> "노란색 (영업용)"; PlateKind.GREEN -> "녹색 (구형)"; PlateKind.WHITE -> "흰색"
 }
 
 private fun plateSwatch(k: PlateKind) = when (k) {

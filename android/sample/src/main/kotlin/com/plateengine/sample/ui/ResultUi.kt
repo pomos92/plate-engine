@@ -17,7 +17,7 @@ data class VehicleUi(
     val electric: Boolean,
     val compactGuess: Boolean,
     val colorName: String?,
-    val usage: String?,             // 자가용 / 사업용 / 렌터카
+    val usage: String?,             // 자가용 / 영업용 / 렌터카
     val confidence: Double?,        // 번호 인식 신뢰도 0~1
     val vehicleBox: Box,
     val plateBox: Box?,

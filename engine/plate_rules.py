@@ -47,7 +47,7 @@ def parse(text: str):
         elif t <= 97: cls = "화물"
         else: cls = "특수"
     h = d["hangul"]
-    if h in COMMERCIAL_HANGUL: usage = "사업용"
+    if h in COMMERCIAL_HANGUL: usage = "영업용"
     elif h in RENTAL_HANGUL: usage = "렌터카"
     else: usage = "자가용"
     return {

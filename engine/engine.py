@@ -13,7 +13,7 @@ from .vehicle_detector import VehicleDetector, VEHICLE_LABELS
 
 MODELS = os.path.join(os.path.dirname(__file__), "..", "models")
 
-PLATE_COLOR_KO = {"white": "흰색", "ev": "파란색(전기차)", "yellow": "노란색(사업용)",
+PLATE_COLOR_KO = {"white": "흰색", "ev": "파란색(전기차)", "yellow": "노란색(영업용)",
                   "green": "녹색(구형)", "unknown": "알 수 없음"}
 
 
@@ -41,7 +41,7 @@ class VehicleEngine:
             score = conf + (1.0 + 0.03 * len(text) if parsed else 0.0)
             if best is None or score > best["score"]:
                 best = {"text": text, "confidence": round(conf, 3), "valid_format": parsed is not None,
-                        "parsed": parsed, "box": box, "score": score, "crop": crop}
+                        "parsed": parsed, "box": box, "score": score, "crop": crop, "two": two}
         return best
 
     @staticmethod
@@ -92,6 +92,15 @@ class VehicleEngine:
             return None
         return best
 
+    def _reread_commercial(self, plate):
+        """노란 번호판은 영업용(택시·버스·화물)이라 가운데 한글이 바·사·아·자·배 중 하나다.
+        그 글자들 안에서 다시 골라 읽는다 (예: '아'를 '0'으로 잘못 읽은 경우)."""
+        text, conf = self.ocr.read(plate["crop"], plate.get("two"), hangul=plate_rules.COMMERCIAL_HANGUL)
+        parsed = plate_rules.parse(text)
+        if parsed is None or text == plate["text"]:
+            return plate
+        return {**plate, "text": text, "confidence": round(conf, 3), "valid_format": True, "parsed": parsed}
+
     # ---- 전체 ----
     def analyze(self, bgr):
         H, W = bgr.shape[:2]
@@ -109,7 +118,9 @@ class VehicleEngine:
                 px0, py0, px1, py1 = plate["box"]
                 plate_box_local = (px0 - x0, py0 - y0, px1 - x0, py1 - y0)
             color, color_conf, color_top = classify_color(crop, plate_box_local, bgr)
-            plate_color = classify_plate_color(plate["crop"]) if plate else "unknown"
+            plate_color = classify_plate_color(plate["crop"], bgr) if plate else "unknown"
+            if plate and plate_color == "yellow":
+                plate = self._reread_commercial(plate)
             results.append(self._compose(v, (x0, y0, x1, y1), plate, plate_color, color, color_conf, color_top))
         return {"image_size": [W, H], "vehicles": results}
 

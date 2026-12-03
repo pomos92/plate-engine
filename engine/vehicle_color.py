@@ -68,8 +68,16 @@ def classify_color(vehicle_bgr, plate_box=None, scene_bgr=None):
     return best[0], round(float(best[1]), 3), [(n, round(float(p), 3)) for n, p in ranked[:3]]
 
 
-def classify_plate_color(plate_bgr):
-    """번호판 바탕색: white / ev(파랑) / yellow / green / unknown."""
+def _bright_b(bgr):
+    """밝은 부분의 Lab b 값(+노랑 / -파랑) 중앙값."""
+    lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB).reshape(-1, 3)
+    L = lab[:, 0]
+    return float(np.median(lab[L >= np.percentile(L, 60), 2].astype(int))) - 128
+
+
+def classify_plate_color(plate_bgr, scene_bgr=None):
+    """번호판 바탕색: white / ev(파랑) / yellow / green / unknown.
+    scene_bgr: 사진 전체. 주면 사진 전체의 색감(화이트밸런스)과 비교해 옅은 파란 번호판을 더 정확히 가린다."""
     if plate_bgr is None or plate_bgr.size == 0:
         return "unknown"
     hsv = cv2.cvtColor(plate_bgr, cv2.COLOR_BGR2HSV)
@@ -81,6 +89,17 @@ def classify_plate_color(plate_bgr):
     hh, ss = h[bg], s[bg]
     sat = ss > 0.28
     if sat.mean() < 0.35:
+        # 흐리거나 빛을 받아 옅게 찍힌 파란(전기차) 번호판: 채도는 낮아도 바탕 전체가 하늘색 쪽으로 치우쳐 있다.
+        # 사진 전체가 푸르게 찍힌 경우(흰 번호판도 파래 보임)와 구분하려고 사진 전체 색감을 빼고 본다.
+        lab = cv2.cvtColor(plate_bgr, cv2.COLOR_BGR2LAB)
+        b = np.median(lab[..., 2][bg].astype(int)) - 128
+        if scene_bgr is not None and scene_bgr.size:
+            b -= _bright_b(scene_bgr)
+            pale_ev = np.median(ss) >= 0.15 and b <= -9.5
+        else:
+            pale_ev = np.median(ss) >= 0.15 and b <= -9.5
+        if 185 <= np.median(hh) <= 235 and pale_ev:
+            return "ev"
         return "white"
     hm = np.median(hh[sat])
     if 180 <= hm <= 250:

@@ -36,18 +36,22 @@ class PlateOcr(modelBytes: ByteArray, charsJson: String) : AutoCloseable {
 
     data class Result(val text: String, val confidence: Double)
 
-    fun read(plateBgr: Mat, twoLine: Boolean? = null): Result {
+    /**
+     * @param hangul 번호판 색으로 가운데 한글을 좁힐 수 있을 때 그 글자들 (예: 노란 번호판 = 바사아자배).
+     *               이때는 형식에 맞게 한 글자를 더 과감하게 고친다.
+     */
+    fun read(plateBgr: Mat, twoLine: Boolean? = null, hangul: String? = null): Result {
         val input = prep(plateBgr, twoLine)
         OnnxTensor.createTensor(env, FloatBuffer.wrap(input), longArrayOf(1, 1, OCR_H.toLong(), OCR_W.toLong())).use { t ->
             session.run(mapOf("image" to t)).use { out ->
                 @Suppress("UNCHECKED_CAST")
                 val logits = (out[0].value as Array<Array<FloatArray>>)[0] // [C][T]
-                return decode(logits)
+                return decode(logits, hangul)
             }
         }
     }
 
-    private fun decode(logits: Array<FloatArray>): Result {
+    private fun decode(logits: Array<FloatArray>, hangul: String? = null): Result {
         val C = logits.size; val T = logits[0].size
         // 프레임별 확률 (softmax)
         val p = Array(C) { DoubleArray(T) }
@@ -68,6 +72,11 @@ class PlateOcr(modelBytes: ByteArray, charsJson: String) : AutoCloseable {
             prev = arg
         }
         val text = sb.toString()
+        if (hangul != null) {
+            if (PlateRules.parse(text) != null && hangul.indexOf(text[text.length - 5]) >= 0) return Result(text, geo(confs))
+            val ids = hangul.map { chars.indexOf(it.toString()) + 1 }.filter { it > 0 }
+            return fitFormat(p, spans, text, ids, maxFixes = 1, minProb = 0.0) ?: Result(text, geo(confs))
+        }
         if (PlateRules.parse(text) == null) fitFormat(p, spans, text)?.let { return it }
         return Result(text, geo(confs))
     }
@@ -77,12 +86,13 @@ class PlateOcr(modelBytes: ByteArray, charsJson: String) : AutoCloseable {
      * 각 자리에서 규칙상 올 수 있는 글자 중 가장 그럴듯한 것으로 바꿔 읽는다.
      * 번호판 규칙: 앞 숫자 2~3자리 + 한글 1자(정해진 40자) + 뒤 숫자 4자리. (Python plate_ocr.py 와 동일)
      */
-    private fun fitFormat(p: Array<DoubleArray>, spans: List<List<Int>>, raw: String): Result? {
+    private fun fitFormat(p: Array<DoubleArray>, spans: List<List<Int>>, raw: String, hangul: List<Int> = hangulIds,
+                          maxFixes: Int = MAX_FIXES, minProb: Double = MIN_FIX_PROB): Result? {
         val n = spans.size
         if (n != 7 && n != 8) return null
         val sb = StringBuilder(); val confs = ArrayList<Double>()
         for ((k, frames) in spans.withIndex()) {
-            val allowed = if (k == n - 5) hangulIds else digitIds
+            val allowed = if (k == n - 5) hangul else digitIds
             var bestId = allowed[0]; var bestP = -1.0
             for (id in allowed) for (t in frames) if (p[id][t] > bestP) { bestP = p[id][t]; bestId = id }
             sb.append(chars[bestId - 1]); confs.add(bestP)
@@ -90,7 +100,7 @@ class PlateOcr(modelBytes: ByteArray, charsJson: String) : AutoCloseable {
         val text = sb.toString()
         // 엉뚱한 곳을 번호판으로 만들어 버리지 않도록, 두 글자까지만 그리고 바꾼 글자가 어느 정도 확실할 때만 고친다
         val fixed = text.indices.filter { text[it] != raw[it] }
-        if (fixed.size > MAX_FIXES || fixed.any { confs[it] < MIN_FIX_PROB }) return null
+        if (fixed.size > maxFixes || fixed.any { confs[it] < minProb }) return null
         return Result(text, geo(confs))
     }
 

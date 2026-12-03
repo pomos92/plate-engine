@@ -92,22 +92,53 @@ object VehicleColor {
     }
 
     /** 번호판 바탕색: white / ev(파랑) / yellow / green / unknown */
-    fun plateColor(plateBgr: Mat?): String {
+    /** 밝은 부분의 Lab b 값(+노랑 / -파랑) 중앙값. */
+    private fun brightB(bgr: Mat): Double {
+        val lab = Mat(); Imgproc.cvtColor(bgr, lab, Imgproc.COLOR_BGR2Lab)
+        val b = MatUtil.toBytes(lab); lab.release()
+        val n = b.size / 3
+        val L = FloatArray(n) { (b[it * 3].toInt() and 0xff).toFloat() }
+        val sorted = L.copyOf(); sorted.sort()
+        val p60 = MatUtil.percentile(sorted, 60.0)
+        val bb = ArrayList<Float>()
+        for (i in 0 until n) if (L[i] >= p60) bb.add((b[i * 3 + 2].toInt() and 0xff).toFloat())
+        return MatUtil.median(bb.toFloatArray()) - 128
+    }
+
+    /**
+     * 번호판 바탕색: white / ev(파랑) / yellow / green / unknown.
+     * sceneBgr: 사진 전체. 주면 사진 전체의 색감(화이트밸런스)과 비교해 옅은 파란 번호판을 더 정확히 가린다.
+     */
+    fun plateColor(plateBgr: Mat?, sceneBgr: Mat? = null): String {
         if (plateBgr == null || plateBgr.empty()) return "unknown"
         val hsv = Mat(); Imgproc.cvtColor(plateBgr, hsv, Imgproc.COLOR_BGR2HSV)
-        val b = MatUtil.toBytes(hsv)
+        val b = MatUtil.toBytes(hsv); hsv.release()
+        val lab = Mat(); Imgproc.cvtColor(plateBgr, lab, Imgproc.COLOR_BGR2Lab)
+        val lb = MatUtil.toBytes(lab); lab.release()
         val n = b.size / 3
         val v = FloatArray(n) { (b[it * 3 + 2].toInt() and 0xff) / 255f }
         val sorted = v.copyOf(); sorted.sort()
         val p40 = MatUtil.percentile(sorted, 40.0)
         val hh = ArrayList<Float>(); var satCount = 0; var bgCount = 0
+        val allH = ArrayList<Float>(); val allS = ArrayList<Float>(); val allB = ArrayList<Float>()
         for (i in 0 until n) if (v[i] >= p40) {
             bgCount++
             val s = (b[i * 3 + 1].toInt() and 0xff) / 255.0
+            allH.add(((b[i * 3].toInt() and 0xff) * 2).toFloat()); allS.add(s.toFloat())
+            allB.add((lb[i * 3 + 2].toInt() and 0xff).toFloat())
             if (s > 0.28) { satCount++; hh.add(((b[i * 3].toInt() and 0xff) * 2).toFloat()) }
         }
         if (bgCount < 20) return "unknown"
-        if (satCount.toDouble() / bgCount < 0.35) return "white"
+        if (satCount.toDouble() / bgCount < 0.35) {
+            // 흐리거나 빛을 받아 옅게 찍힌 파란(전기차) 번호판: 채도는 낮아도 바탕 전체가 하늘색 쪽으로 치우쳐 있다.
+            // 사진 전체가 푸르게 찍힌 경우(흰 번호판도 파래 보임)와 구분하려고 사진 전체 색감을 빼고 본다. (Python 과 동일)
+            var bMed = MatUtil.median(allB.toFloatArray()) - 128
+            val sMed = MatUtil.median(allS.toFloatArray())
+            val paleEv = if (sceneBgr != null && !sceneBgr.empty()) {
+                bMed -= brightB(sceneBgr); sMed >= 0.15 && bMed <= -9.5
+            } else sMed >= 0.16 && bMed <= -9
+            return if (MatUtil.median(allH.toFloatArray()) in 185.0..235.0 && paleEv) "ev" else "white"
+        }
         val hm = MatUtil.median(hh.toFloatArray())
         return when {
             hm in 180.0..250.0 -> "ev"
