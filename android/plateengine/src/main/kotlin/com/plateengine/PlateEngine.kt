@@ -4,6 +4,8 @@ import android.content.Context
 import android.graphics.Bitmap
 import com.plateengine.core.AnalyzeResult
 import com.plateengine.core.PlateOcr
+import com.plateengine.core.StallConfig
+import com.plateengine.core.StallMap
 import com.plateengine.core.VehicleEngineCore
 import org.opencv.android.OpenCVLoader
 import org.opencv.android.Utils
@@ -38,17 +40,30 @@ class PlateEngine(context: Context) : AutoCloseable {
         core = VehicleEngineCore(ocr)
     }
 
-    /** 사진 한 장 분석. ARGB_8888 이 아니면 내부에서 변환한다. */
-    fun analyze(bitmap: Bitmap): AnalyzeResult {
+    /**
+     * 사진 한 장 분석. ARGB_8888 이 아니면 내부에서 변환한다.
+     * parking=true: CCTV 사진용. 바닥의 흰 주차라인을 찾아 result.parking 과 차량별 parkingZone 을 채운다.
+     * stalls: 카메라별 주차칸 설정. 주면 result.stalls(칸별 주차/빈칸)와 차량별 stall(칸 번호)을 채운다.
+     */
+    fun analyze(bitmap: Bitmap, parking: Boolean = false, stalls: StallConfig? = null): AnalyzeResult {
         val bmp = if (bitmap.config == Bitmap.Config.ARGB_8888) bitmap else bitmap.copy(Bitmap.Config.ARGB_8888, false)
         val rgba = Mat(); Utils.bitmapToMat(bmp, rgba)
         val bgr = Mat(); Imgproc.cvtColor(rgba, bgr, Imgproc.COLOR_RGBA2BGR)
         val detections = detector.detect(bmp)
-        return core.analyze(bgr, detections).also { rgba.release(); bgr.release() }
+        return core.analyze(bgr, detections, parking, stalls).also { rgba.release(); bgr.release() }
+    }
+
+    /** 카메라별 주차칸 설정용: 이 사진에서 칸을 자동 제안한다 (사람이 꼭짓점을 맞춰 저장하는 출발점). */
+    fun suggestStalls(bitmap: Bitmap, camera: String): StallConfig {
+        val bmp = if (bitmap.config == Bitmap.Config.ARGB_8888) bitmap else bitmap.copy(Bitmap.Config.ARGB_8888, false)
+        val rgba = Mat(); Utils.bitmapToMat(bmp, rgba)
+        val bgr = Mat(); Imgproc.cvtColor(rgba, bgr, Imgproc.COLOR_RGBA2BGR)
+        val boxes = detector.detect(bmp).map { it.box }
+        return StallMap.makeConfig(camera, bmp.width, bmp.height, StallMap.suggest(bgr, boxes)).also { rgba.release(); bgr.release() }
     }
 
     /** analyze() 결과를 Python 버전과 같은 구조의 JSON 문자열로. */
-    fun analyzeJson(bitmap: Bitmap): String = analyze(bitmap).toJson()
+    fun analyzeJson(bitmap: Bitmap, parking: Boolean = false): String = analyze(bitmap, parking).toJson()
 
     override fun close() {
         detector.close(); ocr.close()

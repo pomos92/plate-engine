@@ -14,6 +14,11 @@ data class WatchLog(
     val dest: String?,
     val plate: String?,
     val error: String? = null,
+    /** CCTV 분석일 때: "빈칸 2 · 주차 1" 같은 요약 */
+    val summary: String? = null,
+    /** CCTV 분석일 때: 누르면 결과 화면으로 열 사진과 그때 쓴 카메라 */
+    val uri: android.net.Uri? = null,
+    val cameraId: String? = null,
 )
 
 /** 감시 서비스와 화면이 같이 보는 상태. */
@@ -38,7 +43,7 @@ object WatchState {
         _counts.update {
             when {
                 log.error != null -> it.copy(failed = it.failed + 1)
-                log.plate != null -> it.copy(read = it.read + 1)
+                log.plate != null || log.summary != null -> it.copy(read = it.read + 1)
                 else -> it.copy(unread = it.unread + 1)
             }
         }

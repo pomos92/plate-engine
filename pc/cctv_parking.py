@@ -1,0 +1,755 @@
+"""CCTV 주차 분석 (PC용).
+
+사진을 열면 차량·번호판·색상과 함께
+  - 바닥의 흰 주차라인으로 나눈 구역 (좌측 주차구역 / 차로 / 우측 갓길)
+  - 카메라별로 정해 둔 주차칸의 칸별 주차/빈칸
+을 보여 줍니다. 칸은 카메라마다 한 번만 정합니다: [새 카메라 등록]에서 사진을 고르면 엔진이 칸을 제안하고,
+점을 끌어 맞춘 뒤 저장합니다. 인터넷 없이 이 PC 안에서만 동작합니다.
+
+실행:
+  python pc/cctv_parking.py                    # 창(GUI)
+  python pc/cctv_parking.py --open 사진.jpg     # 사진을 연 채로 시작
+  python pc/cctv_parking.py --selftest 사진.jpg 결과.json   # 설치 확인: 칸 제안 + 분석 결과를 파일로
+  python pc/cctv_parking.py --watchtest 폴더 사진.jpg 결과.json   # 설치 확인: 폴더 감시
+
+[폴더 감시]: 폴더를 정해 두면 그 폴더(하위 폴더 포함)에 새로 들어오는 사진을 바로 분석해서
+화면에 띄우고, 결과 그림과 분석기록.csv 를 그 폴더 안 _분석결과 에 남깁니다.
+"""
+import argparse
+import json
+import os
+import re
+import sys
+import threading
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if getattr(sys, "frozen", False):
+    ROOT = getattr(sys, "_MEIPASS", ROOT)
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+APP_NAME = "CCTV 주차 분석"
+IMAGE_TYPES = [("사진", "*.jpg *.jpeg *.png *.bmp *.webp *.tif *.tiff"), ("모든 파일", "*.*")]
+
+
+# ---------------------------------------------------------------- 저장 위치
+def data_dir(*sub):
+    base = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), ".config")
+    d = os.path.join(base, "PlateWatcher", *sub)
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def settings_path():
+    return os.path.join(data_dir(), "cctv.json")
+
+
+def load_settings():
+    s = {"camera": None, "parking_lines": True, "last_dir": "", "watch_dir": "", "watch_on": False}
+    try:
+        with open(settings_path(), encoding="utf-8") as f:
+            s.update(json.load(f))
+    except Exception:
+        pass
+    return s
+
+
+def save_settings(s):
+    with open(settings_path(), "w", encoding="utf-8") as f:
+        json.dump(s, f, ensure_ascii=False, indent=2)
+
+
+def safe_name(name):
+    return re.sub(r'[\\/:*?"<>|]+', "_", name).strip() or "카메라"
+
+
+def list_cameras():
+    """[(파일 경로, 설정)]"""
+    from engine import stall_map
+    out = []
+    d = data_dir("stalls")
+    for f in sorted(os.listdir(d)):
+        if f.lower().endswith(".json"):
+            try:
+                out.append((os.path.join(d, f), stall_map.load(os.path.join(d, f))))
+            except Exception:
+                pass
+    return out
+
+
+def read_image(path):
+    import cv2
+    import numpy as np
+    bgr = cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_COLOR)  # 한글 경로 지원
+    if bgr is None:
+        raise ValueError("사진을 열 수 없어요")
+    return bgr
+
+
+_engine = None
+_engine_lock = threading.Lock()
+
+
+def engine():
+    global _engine
+    with _engine_lock:
+        if _engine is None:
+            from engine.engine import VehicleEngine
+            _engine = VehicleEngine()
+        return _engine
+
+
+def summary_text(res, camera_name):
+    lines = []
+    st = (res.get("stalls") or {}).get("stalls")
+    if st is not None:
+        taken = sum(1 for s in st if s["occupied"])
+        lines.append(f"[{camera_name}] 빈칸 {len(st) - taken} · 주차 {taken}")
+        for s in st:
+            lines.append(f"  {s['stall']}번 칸: {'주차' if s['occupied'] else '빈칸'}")
+        lines.append("")
+    pk = res.get("parking")
+    if "parking" in res:
+        lines.append("흰 주차라인: " + (" | ".join(pk["zones"]) if pk and pk.get("zones") else "도로 방향 선을 못 찾음"))
+        lines.append("")
+    vs = res["vehicles"]
+    lines.append(f"차량 {len([v for v in vs if v['detector']['label']])}대")
+    for i, v in enumerate(vs, 1):
+        if not v["detector"]["label"]:
+            continue
+        p = v["plate"]
+        num = f"{p['number']} ({int(p['confidence'] * 100)}%)" if p else "번호판 못 읽음"
+        vt = v["vehicle_type"]
+        parts = [f"{i}. {num}", f"{vt['category'] or '?'}{' · 전기차' if vt['electric'] else ''}", v["color"]["name"] or "?"]
+        if v.get("stall"):
+            parts.append(f"{v['stall']}번 칸")
+        elif "stall" in v:
+            parts.append("칸 밖")
+        pz = v.get("parking_zone")
+        if pz and st is None:
+            parts.append(pz["zone"] + (" (라인 근처)" if pz["near_line"] else ""))
+        lines.append(" · ".join(parts))
+    return "\n".join(lines)
+
+
+def scale_result(res, k):
+    """그리기용: 결과 좌표를 k배 (박스, 번호판, 라인, 칸)."""
+    if k == 1:
+        return res
+    import copy
+    r = copy.deepcopy(res)
+    sc = lambda v: [x * k for x in v]
+    for v in r["vehicles"]:
+        v["box"] = sc(v["box"])
+        if v.get("plate"):
+            v["plate"]["box"] = sc(v["plate"]["box"])
+    pk = r.get("parking")
+    if pk:
+        if pk.get("vanishing_point"):
+            pk["vanishing_point"] = sc(pk["vanishing_point"])
+        pk["lines"] = [sc(l) for l in pk.get("lines", [])]
+        pk["stall_lines"] = [sc(l) for l in pk.get("stall_lines", [])]
+        for st in pk.get("stalls", []):
+            st["polygon"] = [sc(p) for p in st["polygon"]]
+    for st in (r.get("stalls") or {}).get("stalls", []):
+        st["polygon"] = [sc(p) for p in st["polygon"]]
+    return r
+
+
+# ---------------------------------------------------------------- 분석 (직접 연 사진, 감시 폴더 공통)
+_analyze_lock = threading.Lock()   # 직접 연 사진과 감시 폴더가 동시에 엔진을 쓰지 않게
+
+
+def analyze_and_draw(bgr, cfg, lines):
+    """(결과 dict, 결과 그림 PIL.Image)"""
+    import cv2
+    from PIL import Image
+    from recognize import draw
+    with _analyze_lock:
+        res = engine().analyze(bgr, parking=lines, stalls=cfg)
+    k = max(1.0, 1280 / bgr.shape[1])   # 작은 사진은 키워서 그려야 글자가 사진을 덮지 않는다
+    big = cv2.resize(bgr, None, fx=k, fy=k, interpolation=cv2.INTER_CUBIC) if k > 1 else bgr
+    shown = dict(res)
+    # CCTV 화면에서는 "차를 못 찾으면 사진 전체를 차 한 대로" 보는 예비 상자를 그리지 않는다
+    shown["vehicles"] = [v for v in res["vehicles"] if v["detector"]["label"] or v.get("plate")]
+    tmp = os.path.join(data_dir(), f"_draw_{threading.get_ident()}.png")
+    draw(big, scale_result(shown, k), tmp)
+    img = Image.open(tmp).copy()
+    try:
+        os.remove(tmp)
+    except OSError:
+        pass
+    return res, img
+
+
+# ---------------------------------------------------------------- 폴더 감시
+RESULT_DIR = "_분석결과"
+IMAGE_EXT = (".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff")
+CSV_HEAD = ["분석시각", "사진", "카메라", "빈칸", "주차", "칸별", "번호판", "결과그림"]
+
+
+def csv_row(res, rel, camera, img_rel):
+    import time
+    st = (res.get("stalls") or {}).get("stalls")
+    plates = [v["plate"]["number"] for v in res["vehicles"] if v.get("plate")]
+    return [time.strftime("%Y-%m-%d %H:%M:%S"), rel, camera or "",
+            "" if st is None else sum(1 for x in st if not x["occupied"]),
+            "" if st is None else sum(1 for x in st if x["occupied"]),
+            "" if st is None else " ".join(f"{x['stall']}:{'주차' if x['occupied'] else '빈칸'}" for x in st),
+            " ".join(plates), img_rel]
+
+
+class FolderWatcher:
+    """감시 폴더(하위 폴더 포함)에 새로 들어온 사진을 분석한다.
+
+    - 시작할 때 이미 있던 사진은 건너뛴다 (새로 들어온 것만).
+    - 파일 크기가 두 번 연속 같을 때(복사가 끝났을 때) 분석한다.
+    - 결과 그림과 기록(분석기록.csv)은 감시 폴더 안 _분석결과 폴더에 둔다. 이 폴더는 감시하지 않는다.
+    settings(path): (카메라 설정 또는 None, 흰 주차라인 여부) 를 돌려주는 함수. 사진마다 그때의 선택을 쓴다.
+    on_result(path, res, img, cfg) / on_error(path, err): 분석이 끝날 때마다 (감시 스레드에서) 부른다.
+    """
+
+    def __init__(self, folder, settings, on_result=None, on_error=None, interval=2.0):
+        self.folder = os.path.abspath(folder)
+        self.settings, self.on_result, self.on_error = settings, on_result, on_error
+        self.interval = interval
+        self.stop_ev = threading.Event()
+        self.count = 0
+        self.thread = None
+
+    def scan(self):
+        out = {}
+        for d, dirs, files in os.walk(self.folder):
+            dirs[:] = [x for x in dirs if x != RESULT_DIR and not x.startswith(".")]
+            for f in files:
+                if f.lower().endswith(IMAGE_EXT):
+                    p = os.path.join(d, f)
+                    try:
+                        out[p] = os.path.getsize(p)
+                    except OSError:
+                        pass
+        return out
+
+    def start(self):
+        self.seen = set(self.scan())
+        self.pending = {}
+        self.thread = threading.Thread(target=self.run, daemon=True)
+        self.thread.start()
+
+    def stop(self):
+        self.stop_ev.set()
+
+    def run(self):
+        while not self.stop_ev.wait(self.interval):
+            try:
+                self.tick()
+            except Exception as e:   # 폴더가 잠깐 안 보이는 경우 등: 다음 번에 다시
+                if self.on_error:
+                    self.on_error(self.folder, e)
+
+    def tick(self):
+        now = self.scan()
+        for p, size in now.items():
+            if p in self.seen:
+                continue
+            if self.pending.get(p) == size and size > 0:
+                self.seen.add(p); self.pending.pop(p, None)
+                self.process(p)
+                if self.stop_ev.is_set():
+                    return
+            else:
+                self.pending[p] = size
+        self.seen &= set(now)   # 지워진 파일은 잊는다 (같은 이름으로 다시 들어오면 다시 분석)
+
+    def process(self, path):
+        import csv
+        try:
+            cfg, lines = self.settings(path)
+            res, img = analyze_and_draw(read_image(path), cfg, lines)
+            rel = os.path.relpath(path, self.folder)
+            out_dir = os.path.join(self.folder, RESULT_DIR, os.path.dirname(rel))
+            os.makedirs(out_dir, exist_ok=True)
+            img_path = os.path.join(out_dir, os.path.splitext(os.path.basename(rel))[0] + "_분석.jpg")
+            img.convert("RGB").save(img_path, quality=90)
+            log = os.path.join(self.folder, RESULT_DIR, "분석기록.csv")
+            new = not os.path.exists(log)
+            with open(log, "a", newline="", encoding="utf-8-sig") as f:
+                w = csv.writer(f)
+                if new:
+                    w.writerow(CSV_HEAD)
+                w.writerow(csv_row(res, rel, cfg["camera"] if cfg else "",
+                                   os.path.relpath(img_path, os.path.join(self.folder, RESULT_DIR))))
+            self.count += 1
+            if self.on_result:
+                self.on_result(path, res, img, cfg)
+        except Exception as e:
+            if self.on_error:
+                self.on_error(path, e)
+
+
+def watchtest(folder, image, out_path):
+    """설치 확인(폴더 감시): 감시를 켠 뒤 사진을 하위 폴더에 넣고, 분석 결과가 _분석결과 에 생기는지 본다."""
+    import shutil
+    import time
+    import traceback
+    r = {"ok": False}
+    try:
+        from engine import stall_map
+        bgr = read_image(image)
+        cfg = stall_map.make_config("테스트", (bgr.shape[1], bgr.shape[0]), stall_map.suggest(bgr))
+        engine()
+        os.makedirs(folder, exist_ok=True)
+        got = []
+        w = FolderWatcher(folder, lambda p: (cfg, True), on_result=lambda p, res, img, c: got.append(res),
+                          on_error=lambda p, e: r.setdefault("errors", []).append(f"{p}: {e!r}"), interval=0.5)
+        w.start()
+        time.sleep(1)
+        os.makedirs(os.path.join(folder, "1층"), exist_ok=True)
+        shutil.copy(image, os.path.join(folder, "1층", "새사진.png"))
+        t = time.time()
+        while not got and time.time() - t < 120:
+            time.sleep(0.5)
+        w.stop()
+        log = os.path.join(folder, RESULT_DIR, "분석기록.csv")
+        r.update(ok=bool(got) and os.path.exists(log), analyzed=len(got),
+                 result_image=os.path.exists(os.path.join(folder, RESULT_DIR, "1층", "새사진_분석.jpg")),
+                 csv=open(log, encoding="utf-8-sig").read() if os.path.exists(log) else None)
+        if got:
+            r["summary"] = summary_text(got[0], "테스트")
+    except Exception as e:
+        r.update(error=repr(e), trace=traceback.format_exc())
+    with open(out_path, "w", encoding="utf-8") as f:
+        json.dump(r, f, ensure_ascii=False, indent=1)
+
+
+# ---------------------------------------------------------------- 설치 확인
+def selftest(image, out_path):
+    # --windowed exe: sys.stdout is None and any uncaught error opens a blocking
+    # dialog, so always write the result file and never raise.
+    import traceback
+    try:
+        _selftest(image, out_path)
+    except Exception as e:
+        with open(out_path, "w", encoding="utf-8") as f:
+            json.dump({"ok": False, "error": repr(e), "trace": traceback.format_exc()},
+                      f, ensure_ascii=False, indent=1)
+
+
+def _selftest(image, out_path):
+    from engine import stall_map
+    bgr = read_image(image)
+    eng = engine()
+    boxes = [v["box"] for v in eng.analyze(bgr)["vehicles"] if v["detector"]["label"]]
+    cfg = stall_map.make_config("테스트", (bgr.shape[1], bgr.shape[0]), stall_map.suggest(bgr, boxes))
+    res = eng.analyze(bgr, parking=True, stalls=cfg)
+    res["ok"] = True
+    res["suggested_stalls"] = len(cfg["stalls"])
+    res["summary"] = summary_text(res, "테스트")
+    with open(out_path, "w", encoding="utf-8") as f:
+        json.dump(res, f, ensure_ascii=False, indent=1)
+    try:  # console may be missing or non-UTF-8; the result file is what counts
+        print(res["summary"])
+    except Exception:
+        pass
+
+
+# ---------------------------------------------------------------- 화면
+def run_gui(open_path=None, open_editor=False):
+    import tkinter as tk
+    from tkinter import filedialog, messagebox, ttk
+
+    from PIL import Image, ImageTk
+
+    FONT = ("Malgun Gothic", 10) if sys.platform == "win32" else ("TkDefaultFont", 10)
+    BOLD = (FONT[0], 11, "bold")
+    PINK, GREEN = "#ff2ec8", "#22c55e"
+
+    class StallEditor(tk.Toplevel):
+        """칸 맞추기: 분홍 점을 끌어 칸 모서리를 흰 선에 맞춘다. 칸을 누르면 고르고, 칸 안을 끌면 통째로 움직인다."""
+
+        def __init__(self, master, photo_bgr, cfg, path, on_saved):
+            super().__init__(master)
+            self.title("칸 맞추기")
+            self.on_saved, self.path, self.photo_bgr = on_saved, path, photo_bgr
+            self.W, self.H = cfg["image_size"]
+            self.polys = [[list(p) for p in st["polygon"]] for st in cfg["stalls"]]
+            self.sel = 0 if self.polys else -1
+            self.drag = None
+            rgb = Image.fromarray(photo_bgr[:, :, ::-1])
+            sw, sh = self.winfo_screenwidth() - 120, self.winfo_screenheight() - 260
+            self.k = min(sw / self.W, sh / self.H, 1.6)
+            self.img = ImageTk.PhotoImage(rgb.resize((int(self.W * self.k), int(self.H * self.k))))
+            tk.Label(self, text="분홍 점을 끌어 칸 모서리를 바닥 흰 선에 맞춰 주세요. 칸을 누르면 고르고, 칸 안을 끌면 통째로 움직여요.",
+                     font=FONT, anchor="w").pack(fill="x", padx=10, pady=(8, 4))
+            self.cv = tk.Canvas(self, width=self.img.width(), height=self.img.height(), highlightthickness=0, cursor="hand2")
+            self.cv.pack(padx=10)
+            bar = tk.Frame(self); bar.pack(fill="x", padx=10, pady=8)
+            tk.Label(bar, text="카메라 이름", font=FONT).pack(side="left")
+            self.name = tk.StringVar(value=cfg.get("camera") or "카메라")
+            tk.Entry(bar, textvariable=self.name, font=FONT, width=22).pack(side="left", padx=6)
+            self.info = tk.Label(bar, font=BOLD, fg="#0b2a6b"); self.info.pack(side="left", padx=10)
+            tk.Button(bar, text="저장", font=BOLD, bg="#1e63e9", fg="white", width=10, command=self.save).pack(side="right")
+            tk.Button(bar, text="선택 칸 지우기", font=FONT, command=self.delete).pack(side="right", padx=6)
+            tk.Button(bar, text="+ 칸 추가", font=FONT, command=self.add).pack(side="right")
+            self.cv.bind("<ButtonPress-1>", self.press)
+            self.cv.bind("<B1-Motion>", self.move)
+            self.cv.bind("<ButtonRelease-1>", lambda e: setattr(self, "drag", None))
+            self.bind("<Delete>", lambda e: self.delete())
+            self.redraw()
+            self.grab_set()
+
+        def inside(self, poly, x, y):
+            c, j = False, len(poly) - 1
+            for i in range(len(poly)):
+                xi, yi = poly[i]; xj, yj = poly[j]
+                if (yi > y) != (yj > y) and x < (xj - xi) * (y - yi) / (yj - yi) + xi:
+                    c = not c
+                j = i
+            return c
+
+        def press(self, e):
+            x, y = e.x / self.k, e.y / self.k
+            best, self.drag = 14 / self.k, None
+            for si, p in enumerate(self.polys):          # 가까운 꼭짓점 (고른 칸 먼저)
+                for ci, (px, py) in enumerate(p):
+                    d = ((px - x) ** 2 + (py - y) ** 2) ** 0.5
+                    if d < best or (d < 14 / self.k and si == self.sel):
+                        best, self.drag = d, (si, ci, x, y)
+            if self.drag is None:
+                hit = [i for i, p in enumerate(self.polys) if self.inside(p, x, y)]
+                if hit:
+                    self.drag = (hit[-1], None, x, y)
+                self.sel = hit[-1] if hit else -1
+            else:
+                self.sel = self.drag[0]
+            self.redraw()
+
+        def move(self, e):
+            if not self.drag:
+                return
+            si, ci, lx, ly = self.drag
+            x = min(max(e.x / self.k, 0), self.W); y = min(max(e.y / self.k, 0), self.H)
+            dx, dy = x - lx, y - ly
+            for i in ([ci] if ci is not None else range(len(self.polys[si]))):
+                p = self.polys[si][i]
+                p[0] = min(max(p[0] + dx, 0), self.W); p[1] = min(max(p[1] + dy, 0), self.H)
+            self.drag = (si, ci, x, y)
+            self.redraw()
+
+        def add(self):
+            if 0 <= self.sel < len(self.polys):   # 고른 칸 옆에 같은 모양
+                src = self.polys[self.sel]
+                dx, dy = src[1][0] - src[0][0], src[1][1] - src[0][1]
+                p = [[min(max(x + dx, 0), self.W), min(max(y + dy, 0), self.H)] for x, y in src]
+            else:
+                W, H = self.W, self.H
+                p = [[W * .35, H * .45], [W * .65, H * .45], [W * .7, H * .75], [W * .3, H * .75]]
+            self.polys.append(p); self.sel = len(self.polys) - 1; self.redraw()
+
+        def delete(self):
+            if 0 <= self.sel < len(self.polys):
+                self.polys.pop(self.sel); self.sel = len(self.polys) - 1; self.redraw()
+
+        def redraw(self):
+            cv, k = self.cv, self.k
+            cv.delete("all")
+            cv.create_image(0, 0, image=self.img, anchor="nw")
+            for si, p in enumerate(self.polys):
+                on = si == self.sel
+                pts = [v * k for xy in p for v in xy]
+                cv.create_polygon(pts, fill=GREEN, stipple="gray25", outline=PINK if on else GREEN, width=4 if on else 2)
+                cx = sum(x for x, _ in p) / len(p) * k; cy = sum(y for _, y in p) / len(p) * k
+                cv.create_oval(cx - 13, cy - 13, cx + 13, cy + 13, fill="#071c4a", outline="")
+                cv.create_text(cx, cy, text=str(si + 1), fill="white", font=BOLD)
+                if on:
+                    for x, y in p:
+                        cv.create_oval(x * k - 9, y * k - 9, x * k + 9, y * k + 9, fill=PINK, outline="white", width=2)
+            self.info.config(text=f"칸 {len(self.polys)}개" + (f" · {self.sel + 1}번 칸 선택" if self.sel >= 0 else ""))
+
+        def save(self):
+            from engine import stall_map
+            name = self.name.get().strip()
+            if not name:
+                messagebox.showwarning(APP_NAME, "카메라 이름을 넣어 주세요", parent=self); return
+            cfg = stall_map.make_config(name, (self.W, self.H), self.polys)
+            path = self.path or os.path.join(data_dir("stalls"), safe_name(name) + ".json")
+            if self.path is None and os.path.exists(path):
+                if not messagebox.askyesno(APP_NAME, f"'{name}' 카메라가 이미 있어요. 덮어쓸까요?", parent=self):
+                    return
+            stall_map.save(path, cfg)
+            import cv2
+            cv2.imencode(".jpg", self.photo_bgr)[1].tofile(os.path.splitext(path)[0] + ".jpg")
+            self.on_saved(path)
+            self.destroy()
+
+    class App(tk.Tk):
+        def __init__(self):
+            super().__init__()
+            self.title(APP_NAME)
+            # 작은 화면에서는 작업 표시줄에 아래쪽이 가리지 않도록 화면 크기에 맞춘다
+            w = min(1280, self.winfo_screenwidth() - 20)
+            h = min(800, self.winfo_screenheight() - 90)
+            self.geometry(f"{w}x{h}+0+0")
+            self.settings = load_settings()
+            self.cur_path, self.cur_bgr, self.view = None, None, None
+            top = tk.Frame(self, bg="#071c4a"); top.pack(fill="x")
+            tk.Label(top, text="CCTV 주차 분석", font=(FONT[0], 15, "bold"), fg="white", bg="#071c4a").pack(side="left", padx=14, pady=10)
+            tk.Button(top, text="사진 열기", font=BOLD, command=self.open_photo, width=10).pack(side="left", padx=4)
+            tk.Label(top, text="카메라(주차칸)", font=FONT, fg="white", bg="#071c4a").pack(side="left", padx=(18, 4))
+            self.cam = ttk.Combobox(top, state="readonly", width=22, font=FONT)
+            self.cam.pack(side="left"); self.cam.bind("<<ComboboxSelected>>", lambda e: self.camera_changed())
+            tk.Button(top, text="칸 고치기", font=FONT, command=self.edit_camera).pack(side="left", padx=4)
+            tk.Button(top, text="새 카메라 등록", font=FONT, command=self.new_camera).pack(side="left", padx=4)
+            tk.Button(top, text="카메라 지우기", font=FONT, command=self.delete_camera).pack(side="left", padx=4)
+            self.lines_var = tk.BooleanVar(value=self.settings.get("parking_lines", True))
+            # 둘째 줄: 폴더 감시
+            row = tk.Frame(self, bg="#e8eefb"); row.pack(fill="x")
+            tk.Label(row, text="폴더 감시", font=BOLD, bg="#e8eefb").pack(side="left", padx=(14, 6), pady=6)
+            self.watch_btn = tk.Button(row, text="감시 시작", font=BOLD, width=9, command=self.toggle_watch)
+            self.watch_btn.pack(side="left", padx=4)
+            tk.Button(row, text="폴더 선택", font=FONT, command=self.pick_watch_dir).pack(side="left", padx=4)
+            self.watch_lbl = tk.Label(row, font=FONT, bg="#e8eefb", anchor="w")
+            self.watch_lbl.pack(side="left", fill="x", expand=True, padx=8)
+            self.watcher = None
+            body = tk.Frame(self); body.pack(fill="both", expand=True)
+            self.canvas = tk.Canvas(body, bg="#1b2333", highlightthickness=0)
+            self.canvas.pack(side="left", fill="both", expand=True)
+            self.canvas.bind("<Configure>", lambda e: self.show())
+            side = tk.Frame(body, width=340); side.pack(side="right", fill="y"); side.pack_propagate(False)
+            tk.Checkbutton(side, text="흰 주차라인 구역도 보기", variable=self.lines_var, font=FONT, anchor="w",
+                           command=self.reanalyze).pack(fill="x", padx=8, pady=(10, 0))
+            tk.Label(side, text="분석 결과", font=BOLD, anchor="w").pack(fill="x", padx=12, pady=(8, 4))
+            # 작은 화면(1024px)에서도 잘리지 않도록 위 줄이 아니라 결과 칸 아래에 둔다
+            tk.Button(side, text="결과 이미지 저장", font=FONT, command=self.save_result).pack(side="bottom", fill="x", padx=12, pady=(0, 12))
+            self.text = tk.Text(side, font=FONT, wrap="word", relief="flat", bg="#f1f5fc")
+            self.text.pack(fill="both", expand=True, padx=12, pady=(0, 12))
+            self.status = tk.Label(self, text="인식 엔진 준비 중…", font=FONT, anchor="w"); self.status.pack(fill="x", padx=10, pady=4)
+            self.refresh_cameras()
+            self.result_img = None
+            self.snapshot = (self.active_camera()[1], bool(self.lines_var.get()))
+            self.update_watch_label()
+            threading.Thread(target=self._warm, daemon=True).start()
+            if self.settings.get("watch_on") and os.path.isdir(self.settings.get("watch_dir") or ""):
+                self.after(500, self.start_watch)   # 지난번에 켜 두었으면 다시 켠다
+
+        # ---- 폴더 감시
+        def update_watch_label(self):
+            d = self.settings.get("watch_dir") or ""
+            if self.watcher:
+                txt = f"감시 중: {d}  ·  새 사진 {self.watcher.count}장 분석  ·  결과는 그 폴더의 {RESULT_DIR}"
+            else:
+                txt = f"꺼짐: {d}" if d else "감시할 폴더를 고르세요. 새로 들어오는 사진을 바로 분석해요."
+            self.watch_lbl.config(text=txt, fg="#0b5d1e" if self.watcher else "#334155")
+            self.watch_btn.config(text="감시 멈춤" if self.watcher else "감시 시작")
+
+        def pick_watch_dir(self):
+            d = filedialog.askdirectory(title="감시할 폴더 (CCTV 사진이 저장되는 곳)",
+                                        initialdir=self.settings.get("watch_dir") or self.settings.get("last_dir") or None)
+            if not d:
+                return
+            was_on = self.watcher is not None
+            self.stop_watch()
+            self.settings["watch_dir"] = d; save_settings(self.settings)
+            if was_on or messagebox.askyesno(APP_NAME, "이 폴더 감시를 지금 시작할까요?\n(이미 있는 사진은 건너뛰고, 새로 들어오는 사진만 분석해요)"):
+                self.start_watch()
+            self.update_watch_label()
+
+        def toggle_watch(self):
+            if self.watcher:
+                self.stop_watch()
+                self.settings["watch_on"] = False; save_settings(self.settings)
+            elif not os.path.isdir(self.settings.get("watch_dir") or ""):
+                self.pick_watch_dir(); return
+            else:
+                self.start_watch()
+            self.update_watch_label()
+
+        def start_watch(self):
+            self.stop_watch()
+            self.watcher = FolderWatcher(self.settings["watch_dir"], self.watch_settings,
+                                         on_result=lambda p, res, img, cfg: self.after(0, lambda: self.watch_result(p, res, img, cfg)),
+                                         on_error=lambda p, e: self.after(0, lambda: self.status.config(text=f"감시: {os.path.basename(p)} 분석 못 함 ({e})")))
+            self.watcher.start()
+            self.settings["watch_on"] = True; save_settings(self.settings)
+            self.status.config(text="폴더 감시를 시작했어요. 새 사진이 들어오면 바로 분석해요.")
+            self.update_watch_label()
+
+        def watch_settings(self, path):
+            """하위 폴더 이름이 등록한 카메라 이름과 같으면 그 카메라의 칸을, 아니면 위에서 고른 카메라를 쓴다."""
+            cfg, lines = self.snapshot
+            rel = os.path.relpath(os.path.dirname(path), self.settings["watch_dir"])
+            parts = [x for x in rel.replace("\\", "/").split("/") if x not in ("", ".")]
+            for part in reversed(parts):
+                for _, c in list(self.cams):
+                    if c["camera"].strip() == part.strip():
+                        return c, lines
+            return cfg, lines
+
+        def stop_watch(self):
+            if self.watcher:
+                self.watcher.stop(); self.watcher = None
+
+        def watch_result(self, path, res, img, cfg):
+            try:
+                self.cur_bgr = read_image(path)
+            except Exception:
+                self.cur_bgr = None
+            self.cur_path = path
+            self.done(res, img, cfg, None)
+            self.status.config(text=f"[폴더 감시] 새 사진 분석: {os.path.relpath(path, self.settings['watch_dir'])}")
+            self.update_watch_label()
+
+        def _warm(self):
+            try:
+                engine(); self.after(0, lambda: self.status.config(text="준비됨. [사진 열기]로 CCTV 사진을 고르세요."))
+            except Exception as e:
+                self.after(0, lambda: self.status.config(text=f"엔진을 불러오지 못했어요: {e}"))
+
+        # ---- 카메라
+        def refresh_cameras(self, select_path=None):
+            self.cams = list_cameras()
+            names = ["(칸 설정 안 씀)"] + [f"{c['camera']} · 칸 {len(c['stalls'])}개" for _, c in self.cams]
+            self.cam["values"] = names
+            want = select_path or self.settings.get("camera")
+            idx = next((i + 1 for i, (p, _) in enumerate(self.cams) if p == want), 0)
+            self.cam.current(idx)
+
+        def active_camera(self):
+            i = self.cam.current()
+            return self.cams[i - 1] if i > 0 else (None, None)
+
+        def camera_changed(self):
+            self.settings["camera"] = self.active_camera()[0]; save_settings(self.settings); self.reanalyze()
+
+        def on_saved(self, path):
+            self.refresh_cameras(path); self.camera_changed()
+
+        def new_camera(self):
+            path = filedialog.askopenfilename(title="칸을 정할 CCTV 사진 (차가 적은 사진이 좋아요)", filetypes=IMAGE_TYPES,
+                                              initialdir=self.settings.get("last_dir") or None)
+            if not path:
+                return
+            self.status.config(text="칸 찾는 중…")
+            def work():
+                from engine import stall_map
+                try:
+                    bgr = read_image(path)
+                    boxes = [v["box"] for v in engine().analyze(bgr)["vehicles"] if v["detector"]["label"]]
+                    polys = stall_map.suggest(bgr, boxes)
+                    cfg = stall_map.make_config(f"카메라 {len(self.cams) + 1}", (bgr.shape[1], bgr.shape[0]), polys)
+                    def ui():
+                        self.status.config(text=f"칸 {len(polys)}개를 제안했어요. 점을 끌어 맞춘 뒤 저장하세요." if polys
+                                           else "칸을 자동으로 찾지 못했어요. [+ 칸 추가]로 직접 그려 주세요.")
+                        StallEditor(self, bgr, cfg, None, self.on_saved)
+                    self.after(0, ui)
+                except Exception as e:
+                    self.after(0, lambda: messagebox.showerror(APP_NAME, f"사진을 읽지 못했어요: {e}"))
+            threading.Thread(target=work, daemon=True).start()
+
+        def edit_camera(self):
+            path, cfg = self.active_camera()
+            if not path:
+                messagebox.showinfo(APP_NAME, "먼저 카메라를 고르거나 [새 카메라 등록]을 하세요."); return
+            photo = os.path.splitext(path)[0] + ".jpg"
+            bgr = read_image(photo) if os.path.exists(photo) else self.cur_bgr
+            if bgr is None:
+                messagebox.showinfo(APP_NAME, "이 카메라의 사진이 없어요. 같은 카메라 사진을 먼저 열어 주세요."); return
+            import cv2
+            if (bgr.shape[1], bgr.shape[0]) != tuple(cfg["image_size"]):
+                bgr = cv2.resize(bgr, tuple(cfg["image_size"]))
+            StallEditor(self, bgr, cfg, path, self.on_saved)
+
+        def delete_camera(self):
+            path, cfg = self.active_camera()
+            if path and messagebox.askyesno(APP_NAME, f"'{cfg['camera']}' 카메라의 칸 설정을 지울까요?"):
+                for p in (path, os.path.splitext(path)[0] + ".jpg"):
+                    if os.path.exists(p):
+                        os.remove(p)
+                self.settings["camera"] = None; save_settings(self.settings)
+                self.refresh_cameras(); self.reanalyze()
+
+        # ---- 분석
+        def open_photo(self, path=None):
+            path = path or filedialog.askopenfilename(title="CCTV 사진 열기", filetypes=IMAGE_TYPES,
+                                                      initialdir=self.settings.get("last_dir") or None)
+            if not path:
+                return
+            self.settings["last_dir"] = os.path.dirname(path); save_settings(self.settings)
+            try:
+                self.cur_bgr = read_image(path); self.cur_path = path
+            except Exception as e:
+                messagebox.showerror(APP_NAME, str(e)); return
+            self.reanalyze()
+
+        def reanalyze(self):
+            self.settings["parking_lines"] = bool(self.lines_var.get()); save_settings(self.settings)
+            self.snapshot = (self.active_camera()[1], bool(self.lines_var.get()))   # 폴더 감시도 이 선택을 쓴다
+            if self.cur_bgr is None:
+                return
+            bgr, (cam_path, cfg), lines = self.cur_bgr, self.active_camera(), bool(self.lines_var.get())
+            self.status.config(text="분석 중…")
+            def work():
+                import time
+                t = time.time()
+                try:
+                    res, img = analyze_and_draw(bgr, cfg, lines)
+                    ms = int((time.time() - t) * 1000)
+                    self.after(0, lambda: self.done(res, img, cfg, ms))
+                except Exception as e:
+                    self.after(0, lambda: self.status.config(text=f"분석하지 못했어요: {e}"))
+            threading.Thread(target=work, daemon=True).start()
+
+        def done(self, res, img, cfg, ms):
+            self.result_img = img
+            self.text.delete("1.0", "end")
+            self.text.insert("1.0", summary_text(res, cfg["camera"] if cfg else ""))
+            if ms is not None:
+                self.status.config(text=f"{os.path.basename(self.cur_path)} · {ms / 1000:.1f}초")
+            self.show()
+
+        def show(self):
+            if self.result_img is None:
+                return
+            cw, ch = max(10, self.canvas.winfo_width()), max(10, self.canvas.winfo_height())
+            k = min(cw / self.result_img.width, ch / self.result_img.height)
+            self.view = ImageTk.PhotoImage(self.result_img.resize((max(1, int(self.result_img.width * k)), max(1, int(self.result_img.height * k)))))
+            self.canvas.delete("all")
+            self.canvas.create_image(cw // 2, ch // 2, image=self.view)
+
+        def save_result(self):
+            if self.result_img is None:
+                return
+            base = os.path.splitext(os.path.basename(self.cur_path))[0] + "_분석.jpg"
+            path = filedialog.asksaveasfilename(defaultextension=".jpg", initialfile=base, filetypes=[("JPG", "*.jpg")])
+            if path:
+                self.result_img.convert("RGB").save(path, quality=92)
+
+    app = App()
+    if open_path:
+        app.after(300, lambda: app.open_photo(open_path))
+    if open_editor and open_path:
+        def ed():
+            from engine import stall_map
+            bgr = read_image(open_path)
+            cfg = stall_map.make_config("정문 CCTV", (bgr.shape[1], bgr.shape[0]), stall_map.suggest(bgr))
+            StallEditor(app, bgr, cfg, None, app.on_saved)
+        app.after(1500, ed)
+    app.mainloop()
+
+
+def main():
+    ap = argparse.ArgumentParser(description=APP_NAME)
+    ap.add_argument("--open", help="이 사진을 연 채로 시작")
+    ap.add_argument("--editor", action="store_true", help="(화면 확인용) 시작하면서 칸 맞추기 창 열기")
+    ap.add_argument("--selftest", nargs=2, metavar=("사진", "결과.json"))
+    ap.add_argument("--watchtest", nargs=3, metavar=("감시폴더", "사진", "결과.json"))
+    a = ap.parse_args()
+    if a.selftest:
+        selftest(*a.selftest); return
+    if a.watchtest:
+        watchtest(*a.watchtest); return
+    run_gui(a.open, a.editor)
+
+
+if __name__ == "__main__":
+    main()

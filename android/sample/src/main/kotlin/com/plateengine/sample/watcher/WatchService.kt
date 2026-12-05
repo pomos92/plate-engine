@@ -16,6 +16,7 @@ import androidx.core.content.ContextCompat
 import com.plateengine.PlateEngine
 import com.plateengine.sample.MainActivity
 import com.plateengine.sample.R
+import com.plateengine.sample.stalls.StallStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -53,7 +54,14 @@ class WatchService : Service() {
             try {
                 WatchState.setStatus("인식 엔진 준비 중…")
                 val eng = engine ?: PlateEngine(applicationContext).also { engine = it }
-                val watcher = FolderWatcher(applicationContext, settings, eng)
+                val store = StallStore(applicationContext)
+                // 하위 폴더 이름이 등록한 카메라 이름과 같으면 그 카메라 칸, 아니면 분석에 쓰는 카메라 (PC 버전과 같음)
+                val watcher = FolderWatcher(applicationContext, settings, eng) { path ->
+                    val cams = store.list()
+                    path.asReversed().firstNotNullOfOrNull { part -> cams.firstOrNull { it.config.camera.trim() == part.trim() } }
+                        ?.let { it.id to it.config }
+                        ?: store.active()?.let { it.id to it.config }
+                }
                 watcher.start()
                 WatchState.setStatus("새 사진을 기다리는 중")
                 updateNotification("새 사진을 기다리는 중")
@@ -71,7 +79,9 @@ class WatchService : Service() {
                     val total = c.read + c.unread + c.failed
                     if (total != lastCount) {
                         lastCount = total
-                        updateNotification("정리 ${c.read}장 · 미인식 ${c.unread}장" + if (c.failed > 0) " · 오류 ${c.failed}장" else "")
+                        updateNotification(
+                            if (settings.cctv) "분석 ${c.read}장" + (WatchState.logs.value.firstOrNull()?.summary?.let { " · 최근: $it" } ?: "")
+                            else "정리 ${c.read}장 · 미인식 ${c.unread}장" + if (c.failed > 0) " · 오류 ${c.failed}장" else "")
                     }
                     delay(POLL_MS)
                 }

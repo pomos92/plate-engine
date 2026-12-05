@@ -29,6 +29,7 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material.icons.rounded.School
+import androidx.compose.material.icons.rounded.LocalParking
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.getValue
@@ -36,6 +37,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -71,6 +74,12 @@ fun UploadScreen(
     onFolderWatch: () -> Unit = {},
     /** 폴더 자동정리가 지금 돌고 있는지 */
     watching: Boolean = false,
+    /** CCTV 주차라인 모드: 바닥의 흰 라인으로 주차구역·차로를 나눠 차마다 위치를 알려 준다 */
+    parkingMode: Boolean = false,
+    onParkingMode: (Boolean) -> Unit = {},
+    /** 카메라별 주차칸: 지금 쓰는 카메라 설명 ("정문 CCTV · 칸 4개"), 없으면 null */
+    stallCamera: String? = null,
+    onStallSetup: () -> Unit = {},
 ) {
     var trainingMenu by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
@@ -127,12 +136,47 @@ fun UploadScreen(
                 }
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
-                    Text("폴더 자동정리", fontFamily = Pretendard, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp, color = AppColors.Navy)
-                    Text(if (watching) "감시 중 · 새 사진을 이름 바꿔 백업 폴더로" else "새 사진을 번호로 이름 바꿔 백업 폴더로 옮겨요",
+                    Text("폴더 감시", fontFamily = Pretendard, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp, color = AppColors.Navy)
+                    Text(if (watching) "감시 중 · 새 사진이 들어오면 바로 처리" else "새 사진 자동 분석(CCTV) 또는 이름 바꿔 정리",
                         fontFamily = Pretendard, fontWeight = FontWeight.SemiBold, fontSize = 13.sp,
                         color = if (watching) AppColors.Ok else AppColors.TextSub)
                 }
                 Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = AppColors.TextSub)
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(Color.White)
+                    .border(1.dp, AppColors.Line, RoundedCornerShape(22.dp))
+                    .clickable { onParkingMode(!parkingMode) }.padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.size(42.dp).clip(RoundedCornerShape(13.dp)).background(Color(0xFFFFE8F7)), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Rounded.LocalParking, null, tint = Color(0xFFD81B9C), modifier = Modifier.size(24.dp))
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("CCTV 주차라인 구분", fontFamily = Pretendard, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp, color = AppColors.Navy)
+                    Text("바닥 흰 라인으로 주차구역·차로를 나눠요", fontFamily = Pretendard, fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp, color = AppColors.TextSub)
+                }
+                Switch(checked = parkingMode, onCheckedChange = onParkingMode,
+                    colors = SwitchDefaults.colors(checkedTrackColor = AppColors.Blue))
+            }
+            if (parkingMode) {
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Color(0xFFFFF5FC))
+                        .border(1.dp, Color(0xFFF7CDEA), RoundedCornerShape(18.dp))
+                        .clickable(onClick = onStallSetup).padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("주차칸 설정 (카메라별)", fontFamily = Pretendard, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, color = AppColors.Navy)
+                        Text(stallCamera ?: "카메라를 등록하면 칸별로 주차/빈칸을 알려 줘요", fontFamily = Pretendard,
+                            fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = if (stallCamera != null) Color(0xFFD81B9C) else AppColors.TextSub)
+                    }
+                    Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = AppColors.TextSub)
+                }
             }
             if (trainingCount > 0) {
                 Spacer(Modifier.height(14.dp))
