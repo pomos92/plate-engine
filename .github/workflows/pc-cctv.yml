@@ -57,6 +57,17 @@ jobs:
           assert r["ok"] and r["suggested_stalls"] == 2, r["suggested_stalls"]
           assert len(r["stalls"]["stalls"]) == 2
           PY
+      - name: Smoke test (folder watch)
+        timeout-minutes: 5
+        run: |
+          ./dist/PlateCCTV/PlateCCTV.exe --watchtest smoke/watch smoke/lot.png smoke/watch_result.json &
+          wait $!
+          python - <<'PY'
+          import json
+          r = json.load(open("smoke/watch_result.json", encoding="utf-8"))
+          print(r.get("csv"))
+          assert r["ok"] and r["result_image"], r
+          PY
       - name: Screenshots (main window, stall editor)
         shell: pwsh
         run: |
