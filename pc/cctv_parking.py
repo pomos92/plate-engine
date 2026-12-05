@@ -177,8 +177,10 @@ def _selftest(image, out_path):
     res["summary"] = summary_text(res, "테스트")
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump(res, f, ensure_ascii=False, indent=1)
-    if sys.stdout:
+    try:  # console may be missing or non-UTF-8; the result file is what counts
         print(res["summary"])
+    except Exception:
+        pass
 
 
 # ---------------------------------------------------------------- 화면
