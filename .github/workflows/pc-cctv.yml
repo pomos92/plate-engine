@@ -1,0 +1,104 @@
+name: PC CCTV 주차 분석 (Windows)
+
+on:
+  push:
+    branches: [main, claude/project-thread-3zdjbr]
+    paths: ["pc/**", "engine/**", "models/**", "recognize.py", ".github/workflows/pc-cctv.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: utf-8
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install numpy opencv-python-headless pillow onnxruntime mediapipe pyinstaller
+      - name: Build exe
+        run: |
+          pyinstaller --noconfirm --windowed --name PlateCCTV \
+            --collect-all mediapipe \
+            --add-data "models;models" \
+            --add-data "train/fonts;train/fonts" \
+            --hidden-import engine.engine --hidden-import engine.stall_map --hidden-import engine.parking_lines \
+            --hidden-import recognize \
+            --paths . \
+            pc/cctv_parking.py
+          cp "pc/CCTV주차분석_사용법.txt" dist/
+      - name: Smoke test (synthetic parking lot)
+        run: |
+          mkdir -p smoke
+          python - <<'PY'
+          import cv2
+          from tests.stall_test import lot
+          cv2.imencode(".png", cv2.resize(lot(), (1280, 800)))[1].tofile("smoke/lot.png")
+          PY
+          ./dist/PlateCCTV/PlateCCTV.exe --selftest smoke/lot.png smoke/result.json &
+          wait $!
+          python - <<'PY'
+          import json
+          r = json.load(open("smoke/result.json", encoding="utf-8"))
+          print(r["summary"])
+          assert r["ok"] and r["suggested_stalls"] == 2, r["suggested_stalls"]
+          assert len(r["stalls"]["stalls"]) == 2
+          PY
+      - name: Screenshots (main window, stall editor)
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          function Shot($name) {
+            $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+            $bmp.Save($name)
+          }
+          $p = Start-Process -FilePath dist/PlateCCTV/PlateCCTV.exe -ArgumentList "--open","smoke/lot.png" -PassThru
+          Start-Sleep -Seconds 30
+          Shot "screenshot_main.png"
+          Stop-Process -Id $p.Id -Force
+          $p = Start-Process -FilePath dist/PlateCCTV/PlateCCTV.exe -ArgumentList "--open","smoke/lot.png","--editor" -PassThru
+          Start-Sleep -Seconds 30
+          Shot "screenshot_editor.png"
+          Stop-Process -Id $p.Id -Force
+      - name: Zip
+        run: |
+          python - <<'PY'
+          import os, zipfile
+          with zipfile.ZipFile("PlateCCTV-win64.zip", "w", zipfile.ZIP_DEFLATED) as z:
+              for d, _, fs in os.walk("dist"):
+                  for f in fs:
+                      p = os.path.join(d, f)
+                      z.write(p, os.path.join("CCTV주차분석", os.path.relpath(p, "dist")))
+          print(os.path.getsize("PlateCCTV-win64.zip") // 1024 // 1024, "MB")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pc-cctv
+          path: |
+            PlateCCTV-win64.zip
+            screenshot_*.png
+            smoke/result.json
+      - name: Publish as pre-release (direct download link)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="pc-cctv-${{ github.run_number }}"
+          gh release create "$TAG" PlateCCTV-win64.zip screenshot_main.png screenshot_editor.png smoke/result.json \
+            --repo "${{ github.repository }}" --target "${{ github.sha }}" --prerelease \
+            --title "PC CCTV 주차 분석 #${{ github.run_number }} (${GITHUB_REF_NAME})" \
+            --notes "Windows용. 압축을 풀고 CCTV주차분석\\PlateCCTV\\PlateCCTV.exe 실행. 사용법은 CCTV주차분석_사용법.txt. 커밋 ${{ github.sha }}"
