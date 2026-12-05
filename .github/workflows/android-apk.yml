@@ -2,7 +2,7 @@ name: Android 예제 앱 APK
 
 on:
   push:
-    branches: [main, android-sdk, "claude/project-thread-3e7iw8"]
+    branches: [main, android-sdk, "claude/project-thread-3e7iw8", "claude/project-thread-3zdjbr"]
     paths: ["android/**", "models/**", ".github/workflows/android-apk.yml"]
   workflow_dispatch:
 

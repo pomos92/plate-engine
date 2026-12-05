@@ -11,6 +11,12 @@ import androidx.compose.ui.test.onRoot
 import com.github.takahirom.roborazzi.captureRoboImage
 import com.plateengine.sample.ui.corrected
 import com.plateengine.core.Box
+import com.plateengine.core.ParkingInfo
+import com.plateengine.core.StallMap
+import com.plateengine.core.StallState
+import com.plateengine.sample.ui.StallCameraUi
+import com.plateengine.sample.ui.StallEditorScreen
+import com.plateengine.sample.ui.StallListScreen
 import com.plateengine.sample.ui.PlateKind
 import com.plateengine.sample.ui.PlateTheme
 import com.plateengine.sample.ui.ResultScreen
@@ -109,6 +115,64 @@ class ScreenshotTest {
             }
         }
         compose.onRoot().captureRoboImage("build/outputs/roborazzi/11_watch_running.png")
+    }
+
+    @Test fun uploadParkingMode() {
+        compose.setContent { PlateTheme { UploadScreen(ready = true, analyzing = false, message = null, onCamera = {}, onGallery = {}, parkingMode = true) } }
+        compose.onRoot().captureRoboImage("build/outputs/roborazzi/12_upload_parking.png")
+    }
+
+    @Test fun resultParking() {
+        val base = fakeResult(PlateKind.WHITE, null, false)
+        val pk = ParkingInfo(600.0 to -200.0, listOf(intArrayOf(40, 760, 300, 440), intArrayOf(1000, 700, 860, 420)),
+            listOf(-20.0, 1060.0), listOf("좌측 주차구역", "차로", "우측 갓길(주차)"), 800)
+        val r = base.copy(parkingMode = true, parking = pk,
+            vehicles = listOf(base.vehicles[0].copy(parkingZone = "좌측 주차구역"), base.vehicles[0].copy(parkingZone = "차로", nearLine = true)))
+        compose.setContent { PlateTheme { ResultScreen(r, onBack = {}, onSave = {}) } }
+        compose.onRoot().captureRoboImage("build/outputs/roborazzi/13_result_parking.png")
+    }
+
+    private fun fakeLot(): Bitmap {
+        val bmp = Bitmap.createBitmap(1200, 700, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp); val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        c.drawColor(0xFF2B2F36.toInt())
+        p.color = 0xFFEDEDED.toInt(); p.strokeWidth = 12f
+        c.drawLine(40f, 250f, 1160f, 300f, p)
+        for (x in listOf(120f, 480f, 840f)) c.drawLine(x, 250f + x / 24, x - 90f, 680f, p)
+        p.color = 0xFF3AE07A.toInt(); c.drawRect(RectF(640f, 420f, 690f, 440f), p)
+        return bmp
+    }
+
+    private val lotStalls = listOf(
+        doubleArrayOf(120.0, 255.0, 480.0, 270.0, 390.0, 680.0, 30.0, 680.0),
+        doubleArrayOf(480.0, 270.0, 840.0, 285.0, 750.0, 680.0, 390.0, 680.0),
+    )
+
+    @Test fun stallList() {
+        compose.setContent { PlateTheme { StallListScreen(
+            listOf(StallCameraUi("a", "정문 CCTV", 4, fakeLot()), StallCameraUi("b", "후문 주차장", 6, null)),
+            activeId = "a", busy = false, onBack = {}, onSelect = {}, onEdit = {}, onDelete = {}, onAdd = {}) } }
+        compose.onRoot().captureRoboImage("build/outputs/roborazzi/14_stall_list.png")
+    }
+
+    @Test fun stallEditor() {
+        compose.setContent { PlateTheme { StallEditorScreen(fakeLot(), StallMap.makeConfig("정문 CCTV", 1200, 700, lotStalls), onBack = {}, onSave = {}) } }
+        compose.onRoot().captureRoboImage("build/outputs/roborazzi/15_stall_editor.png")
+    }
+
+    @Test fun resultStalls() {
+        val base = fakeResult(PlateKind.WHITE, "123가4567", false)
+        val car = base.vehicles[0].copy(vehicleBox = Box(420, 300, 820, 640), plateBox = null, stall = 2)
+        val r = base.copy(image = fakeLot(), parkingMode = true, vehicles = listOf(car), stallCamera = "정문 CCTV",
+            stalls = listOf(StallState(1, lotStalls[0], false, null), StallState(2, lotStalls[1], true, 0)))
+        compose.setContent { PlateTheme { ResultScreen(r, onBack = {}, onSave = {}) } }
+        compose.onRoot().captureRoboImage("build/outputs/roborazzi/16_result_stalls.png")
+    }
+
+    @Test fun uploadStallCamera() {
+        compose.setContent { PlateTheme { UploadScreen(ready = true, analyzing = false, message = null, onCamera = {}, onGallery = {},
+            parkingMode = true, stallCamera = "정문 CCTV · 칸 4개") } }
+        compose.onRoot().captureRoboImage("build/outputs/roborazzi/17_upload_stall_camera.png")
     }
 
     private fun fakeResult(kind: PlateKind, number: String?, ev: Boolean): ResultUi {
