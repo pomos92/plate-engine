@@ -38,9 +38,15 @@ data class VehicleResult(
     val plate: PlateInfo?,
     val type: VehicleType,
     val color: VehicleColor.ColorResult,
+    /** CCTV 주차라인 모드일 때만: 이 차가 서 있는 구역 (라인을 못 찾으면 null) */
+    val parkingZone: ParkingZone? = null,
 )
 
-data class AnalyzeResult(val width: Int, val height: Int, val vehicles: List<VehicleResult>) {
+data class AnalyzeResult(
+    val width: Int, val height: Int, val vehicles: List<VehicleResult>,
+    /** CCTV 주차라인 모드일 때만: 찾은 흰 라인과 구역 (못 찾으면 null) */
+    val parking: ParkingInfo? = null,
+) {
     fun toJson(): String = Json.result(this)
 }
 
@@ -113,7 +119,8 @@ class VehicleEngineCore(private val ocr: PlateOcr) {
         return b
     }
 
-    fun analyze(bgr: Mat, detections: List<Detection>): AnalyzeResult {
+    /** parking=true: CCTV 사진용. 바닥의 흰 주차라인으로 구역을 나누고 차량마다 구역을 붙인다. */
+    fun analyze(bgr: Mat, detections: List<Detection>, parking: Boolean = false): AnalyzeResult {
         val H = bgr.rows(); val W = bgr.cols()
         val vs = detections.ifEmpty { listOf(Detection(null, 0f, Box(0, 0, W, H))) }
             .sortedByDescending { it.box.width.toLong() * it.box.height }
@@ -127,7 +134,9 @@ class VehicleEngineCore(private val ocr: PlateOcr) {
             if (plate != null && plateColor == "yellow") plate = rereadCommercial(plate)
             compose(v, box, plate, plateColor, color)
         }
-        return AnalyzeResult(W, H, out)
+        if (!parking) return AnalyzeResult(W, H, out)
+        val pk = ParkingLines.detect(bgr, out.filter { it.detectorLabel != null }.map { it.box })
+        return AnalyzeResult(W, H, out.map { it.copy(parkingZone = pk?.let { p -> ParkingLines.zoneOf(p, it.box) }) }, pk)
     }
 
     /**
@@ -194,8 +203,18 @@ internal object Json {
             append("\"vehicle_type\":{\"category\":${s(v.type.category)},\"source\":${s(v.type.source)}," +
                 "\"electric\":${v.type.electric},\"compact_guess\":${v.type.compactGuess}},")
             append("\"color\":{\"name\":${s(v.color.name)},\"confidence\":${v.color.confidence},\"top3\":[" +
-                v.color.top3.joinToString(",") { "[${s(it.first)},${it.second}]" } + "]}}")
+                v.color.top3.joinToString(",") { "[${s(it.first)},${it.second}]" } + "]}")
+            v.parkingZone?.let { z ->
+                append(",\"parking_zone\":{\"zone\":${s(z.zone)},\"near_line\":${z.nearLine},\"ground_point\":[${z.groundX},${z.groundY}]}")
+            }
+            append('}')
         }
-        append("]}")
+        append(']')
+        r.parking?.let { p ->
+            append(",\"parking\":{\"vanishing_point\":[${p.vanishingPoint.first},${p.vanishingPoint.second}],\"lines\":[")
+            append(p.lines.joinToString(",") { "[" + it.joinToString(",") + "]" })
+            append("],\"zones\":[" + p.zones.joinToString(",") { s(it) } + "]}")
+        }
+        append('}')
     }
 }

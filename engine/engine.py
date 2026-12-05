@@ -7,6 +7,7 @@ from . import plate_rules
 import numpy as np
 
 from .plate_locator import char_group_candidates, deskew, find_plate_candidates
+from . import parking_lines
 from .plate_ocr import PlateOCR
 from .vehicle_color import classify_color, classify_plate_color
 from .vehicle_detector import VehicleDetector, VEHICLE_LABELS
@@ -102,7 +103,8 @@ class VehicleEngine:
         return {**plate, "text": text, "confidence": round(conf, 3), "valid_format": True, "parsed": parsed}
 
     # ---- 전체 ----
-    def analyze(self, bgr):
+    def analyze(self, bgr, parking=False):
+        """parking=True: CCTV 사진용. 바닥의 흰 주차라인으로 구역을 나누고 차량마다 구역을 붙인다."""
         H, W = bgr.shape[:2]
         vehicles = self.detector.detect(bgr)
         if not vehicles:  # 번호판만 크게 찍은 사진 등: 전체를 하나의 차량 영역으로
@@ -122,7 +124,13 @@ class VehicleEngine:
             if plate and plate_color == "yellow":
                 plate = self._reread_commercial(plate)
             results.append(self._compose(v, (x0, y0, x1, y1), plate, plate_color, color, color_conf, color_top))
-        return {"image_size": [W, H], "vehicles": results}
+        out = {"image_size": [W, H], "vehicles": results}
+        if parking:
+            pk = parking_lines.detect(bgr, [r["box"] for r in results if r["detector"]["label"]])
+            out["parking"] = None if pk is None else {k: pk[k] for k in ("vanishing_point", "lines", "zones")}
+            for r in results:
+                r["parking_zone"] = parking_lines.zone_of_box(pk, r["box"]) if pk else None
+        return out
 
     @staticmethod
     def _compose(v, box, plate, plate_color, color, color_conf, color_top):

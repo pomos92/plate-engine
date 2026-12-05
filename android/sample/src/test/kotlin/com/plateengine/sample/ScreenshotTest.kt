@@ -11,6 +11,7 @@ import androidx.compose.ui.test.onRoot
 import com.github.takahirom.roborazzi.captureRoboImage
 import com.plateengine.sample.ui.corrected
 import com.plateengine.core.Box
+import com.plateengine.core.ParkingInfo
 import com.plateengine.sample.ui.PlateKind
 import com.plateengine.sample.ui.PlateTheme
 import com.plateengine.sample.ui.ResultScreen
@@ -109,6 +110,21 @@ class ScreenshotTest {
             }
         }
         compose.onRoot().captureRoboImage("build/outputs/roborazzi/11_watch_running.png")
+    }
+
+    @Test fun uploadParkingMode() {
+        compose.setContent { PlateTheme { UploadScreen(ready = true, analyzing = false, message = null, onCamera = {}, onGallery = {}, parkingMode = true) } }
+        compose.onRoot().captureRoboImage("build/outputs/roborazzi/12_upload_parking.png")
+    }
+
+    @Test fun resultParking() {
+        val base = fakeResult(PlateKind.WHITE, null, false)
+        val pk = ParkingInfo(600.0 to -200.0, listOf(intArrayOf(40, 760, 300, 440), intArrayOf(1000, 700, 860, 420)),
+            listOf(-20.0, 1060.0), listOf("좌측 주차구역", "차로", "우측 갓길(주차)"), 800)
+        val r = base.copy(parkingMode = true, parking = pk,
+            vehicles = listOf(base.vehicles[0].copy(parkingZone = "좌측 주차구역"), base.vehicles[0].copy(parkingZone = "차로", nearLine = true)))
+        compose.setContent { PlateTheme { ResultScreen(r, onBack = {}, onSave = {}) } }
+        compose.onRoot().captureRoboImage("build/outputs/roborazzi/13_result_parking.png")
     }
 
     private fun fakeResult(kind: PlateKind, number: String?, ev: Boolean): ResultUi {

@@ -13,6 +13,7 @@
 | 차종 | 번호 앞자리 규칙(1순위) → 차량 모양(2순위) | `engine/plate_rules.py` | - |
 | 전기차 | 파란색 번호판 판별 | `engine/vehicle_color.py` | - |
 | 색상 | 차체 영역 픽셀의 색 분포 투표 (12색) | `engine/vehicle_color.py` | - |
+| 주차라인 (CCTV, 선택) | 바닥 흰 선 검출 → 소실점 → 주차구역/차로/갓길 구분 | `engine/parking_lines.py` | - |
 
 차종 규칙 (2019년 개정 기준, 앞 3자리): 100~699 승용, 700~799 승합, 800~979 화물(트럭), 980~997 특수.
 구형 2자리도 같은 구간(01~69 승용, 70~79 승합, 80~97 화물, 98~99 특수)으로 처리합니다.
@@ -38,6 +39,26 @@ python recognize.py 사진.jpg --draw 결과.jpg
   }]
 }
 ```
+
+### CCTV 사진: 흰 주차라인으로 구역 구분
+
+```bash
+python recognize.py cctv.jpg --parking --draw 결과.jpg
+```
+
+바닥의 흰 선을 찾아 **좌측 주차구역 / 차로 / 우측 갓길(주차) / 인도·기타**로 나누고, 차량마다 `parking_zone`을 붙입니다.
+가장 넓은 칸을 차로로 보고, 그 양옆을 주차구역·갓길로 봅니다. 도로 방향 흰 선을 2개 이상 못 찾으면 `"parking": null`.
+
+```json
+"parking": {"vanishing_point": [324.6, -15.2], "lines": [[-1, 204, 86, 144], ...],
+            "zones": ["좌측 주차구역", "차로", "우측 갓길(주차)", "인도/기타"]},
+"vehicles": [{"box": [40, 57, 156, 142], ..., "parking_zone": {"zone": "좌측 주차구역", "near_line": false, "ground_point": [69.0, 142.0]}}]
+```
+
+- `near_line: true`: 차의 바닥 위치가 선에 가까워 판정이 애매함 (멀리 있는 차, 화면에서 잘린 차).
+- 칸 하나하나(주차면)는 나누지 않습니다. 원본 해상도 프레임일수록 잘 맞습니다.
+- 서버: `/analyze?parking=1`. Android: `engine.analyze(bitmap, parking = true)`, 예제 앱은 첫 화면의 "CCTV 주차라인 구분" 스위치.
+- 확인: `python tests/parking_test.py`, Kotlin 과 비교 `python tests/parking_parity.py [cctv.jpg ...]`
 
 다른 PC 프로그램에서 쓰려면 로컬 서버로 띄우고 이미지 바이트를 보내면 됩니다 (인터넷 불필요):
 

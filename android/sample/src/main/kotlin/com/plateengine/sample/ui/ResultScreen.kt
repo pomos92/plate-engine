@@ -2,6 +2,7 @@ package com.plateengine.sample.ui
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import com.plateengine.core.ParkingInfo
 import android.graphics.Paint
 import android.graphics.RectF
 import androidx.compose.foundation.Image
@@ -39,6 +40,7 @@ import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material.icons.rounded.Badge
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.LocalParking
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.TextButton
@@ -85,7 +87,7 @@ fun ResultScreen(
     var showOriginal by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf(false) }
     val vehicle = result.vehicles.getOrNull(selected)
-    val annotated = remember(result) { annotate(result.image, result.vehicles) }
+    val annotated = remember(result) { annotate(result.image, result.vehicles, result.parking) }
 
     Column(Modifier.fillMaxSize().background(AppColors.Bg)) {
         // 상단 바
@@ -138,7 +140,7 @@ fun ResultScreen(
                 Spacer(Modifier.height(8.dp))
                 PlateCard(vehicle, onEdit = { editing = true })
                 Spacer(Modifier.height(16.dp))
-                if (vehicle != null) InfoCard(vehicle)
+                if (vehicle != null) InfoCard(vehicle, result.parkingMode)
                 Spacer(Modifier.height(12.dp))
                 Row(
                     Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Color(0xFFE8EEF8)).padding(horizontal = 18.dp, vertical = 14.dp),
@@ -272,7 +274,7 @@ fun formatPlate(n: String): String =
     if (n.length > 4 && n.takeLast(4).all { it.isDigit() } && !n[n.length - 5].isDigit()) n.dropLast(4) + " " + n.takeLast(4) else n
 
 @Composable
-private fun InfoCard(v: VehicleUi) {
+private fun InfoCard(v: VehicleUi, parkingMode: Boolean = false) {
     Column(
         Modifier.fillMaxWidth().shadow(6.dp, RoundedCornerShape(20.dp)).clip(RoundedCornerShape(20.dp)).background(Color.White)
     ) {
@@ -286,6 +288,12 @@ private fun InfoCard(v: VehicleUi) {
             Text("차량 정보", fontFamily = Pretendard, fontWeight = FontWeight.ExtraBold, fontSize = 21.sp, color = Color.White)
         }
         Column(Modifier.padding(horizontal = 20.dp, vertical = 6.dp)) {
+            if (parkingMode) {
+                val parked = v.parkingZone != null && v.parkingZone != "차로" && v.parkingZone != "인도/기타" && !v.nearLine
+                InfoRow(Icons.Rounded.LocalParking, "주차 위치", v.parkingLabel(),
+                    valueColor = if (parked) AppColors.Ok else if (v.parkingZone == null) AppColors.TextSub else AppColors.TextMain)
+                Divider()
+            }
             InfoRow(Icons.Rounded.DirectionsCar, "차량종류", v.categoryLabel())
             Divider()
             if (v.plateNumber != null) {
@@ -358,11 +366,22 @@ private fun BottomButton(icon: ImageVector, label: String, primary: Boolean, mod
     }
 }
 
-/** 원본 사진 위에 차(하늘색)와 번호판(파란 형광) 상자를 그린 사본. */
-fun annotate(src: Bitmap, vehicles: List<VehicleUi>): Bitmap {
+/** 원본 사진 위에 차(하늘색)와 번호판(파란 형광) 상자, 주차라인 모드면 찾은 흰 라인(분홍)을 그린 사본. */
+fun annotate(src: Bitmap, vehicles: List<VehicleUi>, parking: ParkingInfo? = null): Bitmap {
     val out = src.copy(Bitmap.Config.ARGB_8888, true)
     val c = Canvas(out)
     val s = max(out.width, out.height) / 400f
+    if (parking != null) {
+        val guide = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1f * s; color = 0x99FFFFFF.toInt() }
+        val line = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 3f * s; color = 0xFFFF2EC8.toInt(); strokeCap = Paint.Cap.ROUND }
+        val (vx, vy) = parking.vanishingPoint
+        val h = out.height.toDouble()
+        parking.lines.forEachIndexed { i, l ->
+            // 소실점에서 사진 아래 끝까지 얇은 안내선, 실제로 찾은 부분은 굵게
+            c.drawLine(vx.toFloat(), vy.toFloat(), parking.bottomX[i].toFloat(), h.toFloat(), guide)
+            c.drawLine(l[0].toFloat(), l[1].toFloat(), l[2].toFloat(), l[3].toFloat(), line)
+        }
+    }
     val car = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 2.5f * s; color = 0xCC7FD3FF.toInt() }
     val glow = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 7f * s; color = 0x6639B6FF }
     val plate = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 3f * s; color = 0xFF39B6FF.toInt() }

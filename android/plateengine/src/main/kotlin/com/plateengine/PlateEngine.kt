@@ -38,17 +38,20 @@ class PlateEngine(context: Context) : AutoCloseable {
         core = VehicleEngineCore(ocr)
     }
 
-    /** 사진 한 장 분석. ARGB_8888 이 아니면 내부에서 변환한다. */
-    fun analyze(bitmap: Bitmap): AnalyzeResult {
+    /**
+     * 사진 한 장 분석. ARGB_8888 이 아니면 내부에서 변환한다.
+     * parking=true: CCTV 사진용. 바닥의 흰 주차라인을 찾아 result.parking 과 차량별 parkingZone 을 채운다.
+     */
+    fun analyze(bitmap: Bitmap, parking: Boolean = false): AnalyzeResult {
         val bmp = if (bitmap.config == Bitmap.Config.ARGB_8888) bitmap else bitmap.copy(Bitmap.Config.ARGB_8888, false)
         val rgba = Mat(); Utils.bitmapToMat(bmp, rgba)
         val bgr = Mat(); Imgproc.cvtColor(rgba, bgr, Imgproc.COLOR_RGBA2BGR)
         val detections = detector.detect(bmp)
-        return core.analyze(bgr, detections).also { rgba.release(); bgr.release() }
+        return core.analyze(bgr, detections, parking).also { rgba.release(); bgr.release() }
     }
 
     /** analyze() 결과를 Python 버전과 같은 구조의 JSON 문자열로. */
-    fun analyzeJson(bitmap: Bitmap): String = analyze(bitmap).toJson()
+    fun analyzeJson(bitmap: Bitmap, parking: Boolean = false): String = analyze(bitmap, parking).toJson()
 
     override fun close() {
         detector.close(); ocr.close()

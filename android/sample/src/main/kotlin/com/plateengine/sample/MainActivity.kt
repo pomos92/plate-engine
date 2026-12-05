@@ -52,6 +52,8 @@ class MainActivity : ComponentActivity() {
     private lateinit var training: TrainingStore
     private var trainingCount by mutableStateOf(0)
     private var showWatch by mutableStateOf(false)
+    /** CCTV 주차라인 모드 (바닥 흰 라인으로 주차구역·차로 구분) */
+    private var parkingMode by mutableStateOf(false)
     private var watchSettings by mutableStateOf(WatchSettings())
     private var watchError by mutableStateOf<String?>(null)
     /** 폴더 선택 창을 감시 폴더용으로 열었는지(아니면 백업 폴더용) */
@@ -76,6 +78,7 @@ class MainActivity : ComponentActivity() {
         training = TrainingStore(applicationContext)
         trainingCount = training.count()
         watchSettings = WatchSettings.load(this)
+        parkingMode = getSharedPreferences("ui", MODE_PRIVATE).getBoolean("parking_mode", false)
         showWatch = intent?.getBooleanExtra(EXTRA_OPEN_WATCH, false) == true
         setContent {
             PlateTheme {
@@ -108,6 +111,11 @@ class MainActivity : ComponentActivity() {
                         onClearTraining = { training.clear(); trainingCount = 0 },
                         onFolderWatch = { showWatch = true },
                         watching = watching,
+                        parkingMode = parkingMode,
+                        onParkingMode = {
+                            parkingMode = it
+                            getSharedPreferences("ui", MODE_PRIVATE).edit().putBoolean("parking_mode", it).apply()
+                        },
                     )
                 } else {
                     BackHandler { result = null }
@@ -177,8 +185,9 @@ class MainActivity : ComponentActivity() {
                 val ui = withContext(Dispatchers.Default) {
                     val bmp = decode(uri)
                     val t = System.currentTimeMillis()
-                    val r = eng.analyze(bmp)
-                    r.toUi(bmp, System.currentTimeMillis() - t)
+                    val mode = parkingMode
+                    val r = eng.analyze(bmp, parking = mode)
+                    r.toUi(bmp, System.currentTimeMillis() - t, parkingMode = mode)
                 }
                 if (ui.vehicles.isEmpty()) message = "사진에서 차를 찾지 못했어요. 차가 크게 나오게 다시 찍어 주세요."
                 else result = ui
