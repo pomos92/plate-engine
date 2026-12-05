@@ -331,13 +331,14 @@ def run_gui(open_path=None, open_editor=False):
             self.lines_var = tk.BooleanVar(value=self.settings.get("parking_lines", True))
             tk.Checkbutton(top, text="흰 주차라인 구역", variable=self.lines_var, font=FONT, fg="white", bg="#071c4a",
                            selectcolor="#0b2a6b", activebackground="#071c4a", command=self.reanalyze).pack(side="left", padx=12)
-            tk.Button(top, text="이미지 저장", font=FONT, command=self.save_result).pack(side="right", padx=10)
             body = tk.Frame(self); body.pack(fill="both", expand=True)
             self.canvas = tk.Canvas(body, bg="#1b2333", highlightthickness=0)
             self.canvas.pack(side="left", fill="both", expand=True)
             self.canvas.bind("<Configure>", lambda e: self.show())
             side = tk.Frame(body, width=340); side.pack(side="right", fill="y"); side.pack_propagate(False)
             tk.Label(side, text="분석 결과", font=BOLD, anchor="w").pack(fill="x", padx=12, pady=(12, 4))
+            # 작은 화면(1024px)에서도 잘리지 않도록 위 줄이 아니라 결과 칸 아래에 둔다
+            tk.Button(side, text="결과 이미지 저장", font=FONT, command=self.save_result).pack(side="bottom", fill="x", padx=12, pady=(0, 12))
             self.text = tk.Text(side, font=FONT, wrap="word", relief="flat", bg="#f1f5fc")
             self.text.pack(fill="both", expand=True, padx=12, pady=(0, 12))
             self.status = tk.Label(self, text="인식 엔진 준비 중…", font=FONT, anchor="w"); self.status.pack(fill="x", padx=10, pady=4)
@@ -443,7 +444,10 @@ def run_gui(open_path=None, open_editor=False):
                     tmp = os.path.join(data_dir(), "_last_result.png")
                     k = max(1.0, 1280 / bgr.shape[1])   # 작은 사진은 키워서 그려야 글자가 사진을 덮지 않는다
                     big = cv2.resize(bgr, None, fx=k, fy=k, interpolation=cv2.INTER_CUBIC) if k > 1 else bgr
-                    draw(big, scale_result(res, k), tmp)
+                    shown = dict(res)
+                    # CCTV 화면에서는 "차를 못 찾으면 사진 전체를 차 한 대로" 보는 예비 상자를 그리지 않는다
+                    shown["vehicles"] = [v for v in res["vehicles"] if v["detector"]["label"] or v.get("plate")]
+                    draw(big, scale_result(shown, k), tmp)
                     img = Image.open(tmp).copy()
                     ms = int((time.time() - t) * 1000)
                     self.after(0, lambda: self.done(res, img, cfg, ms))
