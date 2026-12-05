@@ -57,6 +57,8 @@ class MainActivity : ComponentActivity() {
     private lateinit var training: TrainingStore
     private var trainingCount by mutableStateOf(0)
     private var showWatch by mutableStateOf(false)
+    /** 폴더 감시 기록에서 연 결과면, 뒤로 가면 감시 화면으로 */
+    private var backToWatch = false
     /** CCTV 주차라인 모드 (바닥 흰 라인으로 주차구역·차로 구분) */
     private var parkingMode by mutableStateOf(false)
     private lateinit var stallStore: StallStore
@@ -138,6 +140,7 @@ class MainActivity : ComponentActivity() {
                         onChange = { watchSettings = it; it.save(this) },
                         onStart = { startWatch() },
                         onStop = { WatchService.stop(this) },
+                        onOpenLog = { l -> l.uri?.let { u -> backToWatch = true; showWatch = false; analyze(u, l.cameraId, forceParking = true) } },
                     )
                 } else if (r == null) {
                     UploadScreen(
@@ -158,8 +161,9 @@ class MainActivity : ComponentActivity() {
                         },
                     )
                 } else {
-                    BackHandler { result = null }
-                    ResultScreen(r, onBack = { result = null }, onSave = ::save, onCorrect = ::correct)
+                    val close = { result = null; if (backToWatch) { backToWatch = false; showWatch = true } }
+                    BackHandler { close() }
+                    ResultScreen(r, onBack = close, onSave = ::save, onCorrect = ::correct)
                 }
             }
         }
@@ -188,6 +192,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun folderProblem(s: WatchSettings): String? {
+        if (s.cctv) return null   // CCTV 분석은 백업 폴더를 쓰지 않는다
         val w = s.watchUri ?: return null
         val b = s.backupUri ?: return null
         return when {
@@ -217,7 +222,8 @@ class MainActivity : ComponentActivity() {
         takePhoto.launch(uri)
     }
 
-    private fun analyze(uri: Uri) {
+    /** cameraId/forceParking: 폴더 감시(CCTV)에서 고른 사진을 그때 쓴 카메라 칸으로 다시 열 때 */
+    private fun analyze(uri: Uri, cameraId: String? = null, forceParking: Boolean = false) {
         val eng = engine ?: return
         analyzing = true; message = null
         lifecycleScope.launch {
@@ -225,12 +231,12 @@ class MainActivity : ComponentActivity() {
                 val ui = withContext(Dispatchers.Default) {
                     val bmp = decode(uri)
                     val t = System.currentTimeMillis()
-                    val mode = parkingMode
-                    val stalls = if (mode) stallStore.active()?.config else null
+                    val mode = parkingMode || forceParking
+                    val stalls = if (mode) (stallStore.get(cameraId) ?: stallStore.active())?.config else null
                     val r = eng.analyze(bmp, parking = mode, stalls = stalls)
                     r.toUi(bmp, System.currentTimeMillis() - t, parkingMode = mode)
                 }
-                if (ui.vehicles.isEmpty()) message = "사진에서 차를 찾지 못했어요. 차가 크게 나오게 다시 찍어 주세요."
+                if (ui.vehicles.isEmpty() && ui.stalls.isNullOrEmpty()) message = "사진에서 차를 찾지 못했어요. 차가 크게 나오게 다시 찍어 주세요."
                 else result = ui
             } catch (e: Exception) {
                 message = "사진을 분석하지 못했어요: ${e.message}"

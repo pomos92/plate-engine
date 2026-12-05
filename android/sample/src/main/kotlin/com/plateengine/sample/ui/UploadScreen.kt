@@ -136,8 +136,8 @@ fun UploadScreen(
                 }
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
-                    Text("폴더 자동정리", fontFamily = Pretendard, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp, color = AppColors.Navy)
-                    Text(if (watching) "감시 중 · 새 사진을 이름 바꿔 백업 폴더로" else "새 사진을 번호로 이름 바꿔 백업 폴더로 옮겨요",
+                    Text("폴더 감시", fontFamily = Pretendard, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp, color = AppColors.Navy)
+                    Text(if (watching) "감시 중 · 새 사진이 들어오면 바로 처리" else "새 사진 자동 분석(CCTV) 또는 이름 바꿔 정리",
                         fontFamily = Pretendard, fontWeight = FontWeight.SemiBold, fontSize = 13.sp,
                         color = if (watching) AppColors.Ok else AppColors.TextSub)
                 }

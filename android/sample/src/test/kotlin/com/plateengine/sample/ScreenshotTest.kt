@@ -117,6 +117,41 @@ class ScreenshotTest {
         compose.onRoot().captureRoboImage("build/outputs/roborazzi/11_watch_running.png")
     }
 
+    @Test fun watchCctvSetup() {
+        compose.setContent {
+            PlateTheme {
+                WatchScreen(
+                    settings = WatchSettings(cctv = true, watchUri = android.net.Uri.parse("content://x/tree/primary%3ACCTV")),
+                    watchLabel = "내장 메모리/CCTV", backupLabel = "", running = false, status = "",
+                    counts = WatchState.Counts(), logs = emptyList(), error = null,
+                    onBack = {}, onPickWatch = {}, onPickBackup = {}, onChange = {}, onStart = {}, onStop = {},
+                )
+            }
+        }
+        compose.onRoot().captureRoboImage("build/outputs/roborazzi/18_watch_cctv_setup.png")
+    }
+
+    @Test fun watchCctvRunning() {
+        val now = 1_795_900_000_000L
+        val u = android.net.Uri.parse("content://x/doc/1")
+        val logs = listOf(
+            WatchLog(now, "정문 CCTV/20261205_221004.jpg", null, "67너7570", summary = "빈칸 1 · 주차 2 · 차 2대", uri = u),
+            WatchLog(now - 60000, "정문 CCTV/20261205_220904.jpg", null, null, summary = "빈칸 2 · 주차 1 · 차 1대", uri = u),
+            WatchLog(now - 120000, "후문/20261205_220804.jpg", null, null, summary = "차 0대", uri = u),
+        )
+        compose.setContent {
+            PlateTheme {
+                WatchScreen(
+                    settings = WatchSettings(cctv = true, watchUri = android.net.Uri.parse("content://x/tree/primary%3ACCTV")),
+                    watchLabel = "내장 메모리/CCTV", backupLabel = "", running = true,
+                    status = "새 사진을 기다리는 중", counts = WatchState.Counts(read = 3), logs = logs, error = null,
+                    onBack = {}, onPickWatch = {}, onPickBackup = {}, onChange = {}, onStart = {}, onStop = {},
+                )
+            }
+        }
+        compose.onRoot().captureRoboImage("build/outputs/roborazzi/19_watch_cctv_running.png")
+    }
+
     @Test fun uploadParkingMode() {
         compose.setContent { PlateTheme { UploadScreen(ready = true, analyzing = false, message = null, onCamera = {}, onGallery = {}, parkingMode = true) } }
         compose.onRoot().captureRoboImage("build/outputs/roborazzi/12_upload_parking.png")
