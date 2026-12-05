@@ -39,6 +39,7 @@ jobs:
             pc/cctv_parking.py
           cp "pc/CCTV주차분석_사용법.txt" dist/
       - name: Smoke test (synthetic parking lot)
+        timeout-minutes: 5
         run: |
           mkdir -p smoke
           python - <<'PY'
@@ -51,6 +52,7 @@ jobs:
           python - <<'PY'
           import json
           r = json.load(open("smoke/result.json", encoding="utf-8"))
+          assert r["ok"], r
           print(r["summary"])
           assert r["ok"] and r["suggested_stalls"] == 2, r["suggested_stalls"]
           assert len(r["stalls"]["stalls"]) == 2

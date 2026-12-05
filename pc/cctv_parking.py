@@ -154,6 +154,18 @@ def scale_result(res, k):
 
 # ---------------------------------------------------------------- 설치 확인
 def selftest(image, out_path):
+    # --windowed exe: sys.stdout is None and any uncaught error opens a blocking
+    # dialog, so always write the result file and never raise.
+    import traceback
+    try:
+        _selftest(image, out_path)
+    except Exception as e:
+        with open(out_path, "w", encoding="utf-8") as f:
+            json.dump({"ok": False, "error": repr(e), "trace": traceback.format_exc()},
+                      f, ensure_ascii=False, indent=1)
+
+
+def _selftest(image, out_path):
     from engine import stall_map
     bgr = read_image(image)
     eng = engine()
@@ -165,7 +177,8 @@ def selftest(image, out_path):
     res["summary"] = summary_text(res, "테스트")
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump(res, f, ensure_ascii=False, indent=1)
-    print(res["summary"])
+    if sys.stdout:
+        print(res["summary"])
 
 
 # ---------------------------------------------------------------- 화면
