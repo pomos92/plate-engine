@@ -316,7 +316,10 @@ def run_gui(open_path=None, open_editor=False):
         def __init__(self):
             super().__init__()
             self.title(APP_NAME)
-            self.geometry("1280x800")
+            # 작은 화면에서는 작업 표시줄에 아래쪽이 가리지 않도록 화면 크기에 맞춘다
+            w = min(1280, self.winfo_screenwidth() - 20)
+            h = min(800, self.winfo_screenheight() - 90)
+            self.geometry(f"{w}x{h}+0+0")
             self.settings = load_settings()
             self.cur_path, self.cur_bgr, self.view = None, None, None
             top = tk.Frame(self, bg="#071c4a"); top.pack(fill="x")
@@ -329,14 +332,14 @@ def run_gui(open_path=None, open_editor=False):
             tk.Button(top, text="새 카메라 등록", font=FONT, command=self.new_camera).pack(side="left", padx=4)
             tk.Button(top, text="카메라 지우기", font=FONT, command=self.delete_camera).pack(side="left", padx=4)
             self.lines_var = tk.BooleanVar(value=self.settings.get("parking_lines", True))
-            tk.Checkbutton(top, text="흰 주차라인 구역", variable=self.lines_var, font=FONT, fg="white", bg="#071c4a",
-                           selectcolor="#0b2a6b", activebackground="#071c4a", command=self.reanalyze).pack(side="left", padx=12)
             body = tk.Frame(self); body.pack(fill="both", expand=True)
             self.canvas = tk.Canvas(body, bg="#1b2333", highlightthickness=0)
             self.canvas.pack(side="left", fill="both", expand=True)
             self.canvas.bind("<Configure>", lambda e: self.show())
             side = tk.Frame(body, width=340); side.pack(side="right", fill="y"); side.pack_propagate(False)
-            tk.Label(side, text="분석 결과", font=BOLD, anchor="w").pack(fill="x", padx=12, pady=(12, 4))
+            tk.Checkbutton(side, text="흰 주차라인 구역도 보기", variable=self.lines_var, font=FONT, anchor="w",
+                           command=self.reanalyze).pack(fill="x", padx=8, pady=(10, 0))
+            tk.Label(side, text="분석 결과", font=BOLD, anchor="w").pack(fill="x", padx=12, pady=(8, 4))
             # 작은 화면(1024px)에서도 잘리지 않도록 위 줄이 아니라 결과 칸 아래에 둔다
             tk.Button(side, text="결과 이미지 저장", font=FONT, command=self.save_result).pack(side="bottom", fill="x", padx=12, pady=(0, 12))
             self.text = tk.Text(side, font=FONT, wrap="word", relief="flat", bg="#f1f5fc")
