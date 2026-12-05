@@ -37,13 +37,13 @@ object ParkingLines {
     const val RIGHT_PARK = "우측 갓길(주차)"
     const val OTHER = "인도/기타"
 
-    private const val WORK_W = 360
+    internal const val WORK_W = 360
     private const val TOPHAT_K = 9.0
-    private const val TOPHAT_T = 25
-    private const val SAT_MAX = 80
-    private const val HOUGH_T = 20
-    private const val HOUGH_MIN_LEN = 15.0
-    private const val HOUGH_GAP = 6.0
+    internal const val TOPHAT_T = 25
+    internal const val SAT_MAX = 80
+    internal const val HOUGH_T = 20
+    internal const val HOUGH_MIN_LEN = 15.0
+    internal const val HOUGH_GAP = 6.0
     private const val SIDE_OFF = 4.0
     private const val SIDE_DARK = 110
     private const val SIDE_FRAC = 0.6
@@ -56,7 +56,7 @@ object ParkingLines {
     private const val SAME_LINE_X = 15.0
     private const val NEAR_LINE = 0.12
 
-    private class Line(val ax: Double, val ay: Double, val bx: Double, val by: Double, val support: Double, val span: Double) {
+    internal class Line(val ax: Double, val ay: Double, val bx: Double, val by: Double, val support: Double, val span: Double) {
         val nx: Double; val ny: Double
         init {
             val dx = bx - ax; val dy = by - ay; val n = hypot(dx, dy)
@@ -108,7 +108,7 @@ object ParkingLines {
 
     private class Group(val ang: Double, val pts: MutableList<DoubleArray>, var len: Double)
 
-    private fun merge(segs: List<IntArray>): List<Line> {
+    internal fun merge(segs: List<IntArray>): List<Line> {
         data class Item(val ang: Double, val pts: List<DoubleArray>, val len: Double)
         val items = segs.map { s ->
             val a = Math.toDegrees(atan2((s[3] - s[1]).toDouble(), (s[2] - s[0]).toDouble())).mod(180.0)

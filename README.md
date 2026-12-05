@@ -60,6 +60,22 @@ python recognize.py cctv.jpg --parking --draw 결과.jpg
 - 서버: `/analyze?parking=1`. Android: `engine.analyze(bitmap, parking = true)`, 예제 앱은 첫 화면의 "CCTV 주차라인 구분" 스위치.
 - 확인: `python tests/parking_test.py`, Kotlin 과 비교 `python tests/parking_parity.py [cctv.jpg ...]`
 
+### CCTV 사진: 카메라별 주차칸 (칸마다 주차/빈칸)
+
+고정 CCTV 는 칸 위치가 바뀌지 않으므로 카메라마다 **한 번만** 칸을 정해 둡니다.
+
+```bash
+python recognize.py 첫사진.jpg --suggest-stalls 정문.json --camera "정문 CCTV"   # 1) 칸 자동 제안 (차가 적은 사진이 좋음)
+# 2) 정문.json 의 꼭짓점을 확인·수정 (앱에서는 "주차칸 설정" 화면에서 점을 끌어 맞춤)
+python recognize.py 새사진.jpg --stalls 정문.json --draw 결과.jpg                 # 3) 칸별 주차/빈칸
+```
+
+결과에 `"stalls": {"camera": ..., "stalls": [{"stall": 1, "polygon": [...], "occupied": true, "vehicle": 0}, ...]}` 와
+차량마다 `"stall": 칸 번호`(칸 밖이면 null)가 붙습니다. 차 박스 아래쪽 1/3 의 40% 이상이 칸 안이면 그 칸에 주차로 봅니다.
+설정 파일 좌표는 `image_size` 기준이라 다른 해상도 사진에도 비율대로 맞춰 씁니다.
+서버: `python recognize.py --serve --stalls 정문.json`. Android: `engine.suggestStalls(bitmap, "정문")`, `engine.analyze(bitmap, parking = true, stalls = config)`.
+확인: `python tests/stall_test.py`, Kotlin 과 비교 `python tests/stall_parity.py [cctv.jpg ...]`
+
 다른 PC 프로그램에서 쓰려면 로컬 서버로 띄우고 이미지 바이트를 보내면 됩니다 (인터넷 불필요):
 
 ```bash

@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import com.plateengine.core.AnalyzeResult
 import com.plateengine.core.Box
 import com.plateengine.core.ParkingInfo
+import com.plateengine.core.StallState
 import com.plateengine.core.VehicleResult
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -25,6 +26,7 @@ data class VehicleUi(
     val userCorrected: Boolean = false,  // 사용자가 직접 고친(확인한) 번호
     val parkingZone: String? = null,     // CCTV 주차라인 모드: 차로 / 좌측 주차구역 / 우측 갓길(주차) / 인도/기타
     val nearLine: Boolean = false,       // 라인에 가까워 판정이 애매함
+    val stall: Int? = null,              // 카메라별 주차칸: 서 있는 칸 번호 (칸 밖이면 null)
 )
 
 enum class PlateKind { WHITE, EV, YELLOW, GREEN }
@@ -38,6 +40,9 @@ data class ResultUi(
     val parkingMode: Boolean = false,
     /** 찾은 흰 라인 (모드가 꺼져 있거나 라인을 못 찾으면 null) */
     val parking: ParkingInfo? = null,
+    /** 카메라별 주차칸 판정 (카메라를 골라 두지 않았으면 null) */
+    val stalls: List<StallState>? = null,
+    val stallCamera: String? = null,
 )
 
 private fun VehicleResult.toUi() = VehicleUi(
@@ -59,6 +64,7 @@ private fun VehicleResult.toUi() = VehicleUi(
     plateBox = plate?.box,
     parkingZone = parkingZone?.zone,
     nearLine = parkingZone?.nearLine == true,
+    stall = stall,
 )
 
 /** 번호를 읽은 차를 앞에, 그중 형식이 맞고 신뢰도 높은 순으로. */
@@ -70,7 +76,7 @@ fun AnalyzeResult.toUi(image: Bitmap, elapsedMs: Long, now: Date = Date(), parki
             .thenByDescending { it.vehicleBox.width.toLong() * it.vehicleBox.height }  // 번호를 못 읽었으면 크게 찍힌 차부터
     )
     val fmt = SimpleDateFormat("yyyy.MM.dd. (E) HH:mm:ss", Locale.KOREA)
-    return ResultUi(image, list, fmt.format(now), elapsedMs, parkingMode, parking)
+    return ResultUi(image, list, fmt.format(now), elapsedMs, parkingMode, parking, stalls, stallCamera)
 }
 
 /** 화면에 보일 차종 문구: "승용차", "트럭" 등 */
@@ -96,4 +102,10 @@ fun VehicleUi.parkingLabel(): String = when {
     parkingZone == null -> "흰 라인을 못 찾음"
     nearLine -> "$parkingZone (라인 근처)"
     else -> parkingZone
+}
+
+/** "정문 CCTV · 빈칸 3 · 주차 1" */
+fun ResultUi.stallSummary(): String? = stalls?.let { st ->
+    val taken = st.count { it.occupied }
+    (stallCamera?.let { "$it · " } ?: "") + "빈칸 ${st.size - taken} · 주차 $taken"
 }

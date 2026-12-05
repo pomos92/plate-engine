@@ -40,12 +40,17 @@ data class VehicleResult(
     val color: VehicleColor.ColorResult,
     /** CCTV 주차라인 모드일 때만: 이 차가 서 있는 구역 (라인을 못 찾으면 null) */
     val parkingZone: ParkingZone? = null,
+    /** 카메라별 주차칸 설정을 줬을 때만: 이 차가 서 있는 칸 번호 (칸 밖이면 null) */
+    val stall: Int? = null,
 )
 
 data class AnalyzeResult(
     val width: Int, val height: Int, val vehicles: List<VehicleResult>,
     /** CCTV 주차라인 모드일 때만: 찾은 흰 라인과 구역 (못 찾으면 null) */
     val parking: ParkingInfo? = null,
+    /** 카메라별 주차칸 설정을 줬을 때만: 칸마다 주차/빈칸 */
+    val stalls: List<StallState>? = null,
+    val stallCamera: String? = null,
 ) {
     fun toJson(): String = Json.result(this)
 }
@@ -120,7 +125,7 @@ class VehicleEngineCore(private val ocr: PlateOcr) {
     }
 
     /** parking=true: CCTV 사진용. 바닥의 흰 주차라인으로 구역을 나누고 차량마다 구역을 붙인다. */
-    fun analyze(bgr: Mat, detections: List<Detection>, parking: Boolean = false): AnalyzeResult {
+    fun analyze(bgr: Mat, detections: List<Detection>, parking: Boolean = false, stalls: StallConfig? = null): AnalyzeResult {
         val H = bgr.rows(); val W = bgr.cols()
         val vs = detections.ifEmpty { listOf(Detection(null, 0f, Box(0, 0, W, H))) }
             .sortedByDescending { it.box.width.toLong() * it.box.height }
@@ -134,9 +139,17 @@ class VehicleEngineCore(private val ocr: PlateOcr) {
             if (plate != null && plateColor == "yellow") plate = rereadCommercial(plate)
             compose(v, box, plate, plateColor, color)
         }
-        if (!parking) return AnalyzeResult(W, H, out)
-        val pk = ParkingLines.detect(bgr, out.filter { it.detectorLabel != null }.map { it.box })
-        return AnalyzeResult(W, H, out.map { it.copy(parkingZone = pk?.let { p -> ParkingLines.zoneOf(p, it.box) }) }, pk)
+        var res = AnalyzeResult(W, H, out)
+        if (parking) {
+            val pk = ParkingLines.detect(bgr, out.filter { it.detectorLabel != null }.map { it.box })
+            res = res.copy(vehicles = res.vehicles.map { it.copy(parkingZone = pk?.let { p -> ParkingLines.zoneOf(p, it.box) }) }, parking = pk)
+        }
+        if (stalls != null) {
+            val boxes = res.vehicles.map { if (it.detectorLabel != null) it.box else Box(0, 0, 0, 0) }
+            val (st, per) = StallMap.occupancy(stalls, W, H, boxes)
+            res = res.copy(vehicles = res.vehicles.mapIndexed { i, v -> v.copy(stall = per[i]) }, stalls = st, stallCamera = stalls.camera)
+        }
+        return res
     }
 
     /**
@@ -204,6 +217,7 @@ internal object Json {
                 "\"electric\":${v.type.electric},\"compact_guess\":${v.type.compactGuess}},")
             append("\"color\":{\"name\":${s(v.color.name)},\"confidence\":${v.color.confidence},\"top3\":[" +
                 v.color.top3.joinToString(",") { "[${s(it.first)},${it.second}]" } + "]}")
+            if (r.stalls != null) append(",\"stall\":${v.stall ?: "null"}")
             v.parkingZone?.let { z ->
                 append(",\"parking_zone\":{\"zone\":${s(z.zone)},\"near_line\":${z.nearLine},\"ground_point\":[${z.groundX},${z.groundY}]}")
             }
@@ -214,6 +228,14 @@ internal object Json {
             append(",\"parking\":{\"vanishing_point\":[${p.vanishingPoint.first},${p.vanishingPoint.second}],\"lines\":[")
             append(p.lines.joinToString(",") { "[" + it.joinToString(",") + "]" })
             append("],\"zones\":[" + p.zones.joinToString(",") { s(it) } + "]}")
+        }
+        r.stalls?.let { st ->
+            append(",\"stalls\":{\"camera\":${s(r.stallCamera)},\"stalls\":[")
+            append(st.joinToString(",") { x ->
+                "{\"stall\":${x.id},\"polygon\":[" + (0 until x.polygon.size / 2).joinToString(",") { "[${x.polygon[it * 2]},${x.polygon[it * 2 + 1]}]" } +
+                    "],\"occupied\":${x.occupied},\"vehicle\":${x.vehicle ?: "null"}}"
+            })
+            append("]}")
         }
         append('}')
     }
