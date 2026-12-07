@@ -2,6 +2,8 @@ package com.plateengine.sample.ui
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import com.plateengine.core.ParkingInfo
+import com.plateengine.core.StallState
 import android.graphics.Paint
 import android.graphics.RectF
 import androidx.compose.foundation.Image
@@ -39,6 +41,7 @@ import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material.icons.rounded.Badge
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.LocalParking
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.TextButton
@@ -85,7 +88,7 @@ fun ResultScreen(
     var showOriginal by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf(false) }
     val vehicle = result.vehicles.getOrNull(selected)
-    val annotated = remember(result) { annotate(result.image, result.vehicles) }
+    val annotated = remember(result) { annotate(result.image, result.vehicles, result.parking, result.stalls) }
 
     Column(Modifier.fillMaxSize().background(AppColors.Bg)) {
         // 상단 바
@@ -105,10 +108,11 @@ fun ResultScreen(
                 Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(AppColors.NavyDeep, AppColors.Navy, AppColors.Bg)))
                     .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp)
             ) {
-                val hero = remember(result, selected) { heroCrop(annotated, vehicle) }
+                // 주차칸 모드는 칸 전체가 보이도록 사진 전체, 아니면 고른 차 주변 확대
+                val hero = remember(result, selected) { if (result.stalls != null) annotated else heroCrop(annotated, vehicle) }
                 Image(
                     hero.asImageBitmap(), contentDescription = "인식한 사진",
-                    contentScale = ContentScale.Crop,
+                    contentScale = if (result.stalls != null) ContentScale.Fit else ContentScale.Crop,
                     modifier = Modifier.fillMaxWidth().height(200.dp).clip(RoundedCornerShape(20.dp))
                         .border(1.5.dp, AppColors.Glow.copy(alpha = .6f), RoundedCornerShape(20.dp)),
                 )
@@ -138,7 +142,18 @@ fun ResultScreen(
                 Spacer(Modifier.height(8.dp))
                 PlateCard(vehicle, onEdit = { editing = true })
                 Spacer(Modifier.height(16.dp))
-                if (vehicle != null) InfoCard(vehicle)
+                result.stallSummary()?.let { sum ->
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Color(0xFFE7F8EE)).padding(horizontal = 18.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.Rounded.LocalParking, null, tint = AppColors.Ok, modifier = Modifier.size(24.dp))
+                        Spacer(Modifier.width(10.dp))
+                        Text(sum, fontFamily = Pretendard, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = AppColors.TextMain)
+                    }
+                    Spacer(Modifier.height(12.dp))
+                }
+                if (vehicle != null) InfoCard(vehicle, result.parkingMode, result.stalls != null)
                 Spacer(Modifier.height(12.dp))
                 Row(
                     Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Color(0xFFE8EEF8)).padding(horizontal = 18.dp, vertical = 14.dp),
@@ -195,14 +210,18 @@ private fun PlateCard(v: VehicleUi?, onEdit: () -> Unit) {
             )
             Spacer(Modifier.width(10.dp))
             Text(
-                if (found) "차량번호 인식 완료" else "번호판을 찾지 못했어요",
+                if (!found) "번호판을 찾지 못했어요" else if (v!!.platePartial) "뒷자리 번호만 인식" else "차량번호 인식 완료",
                 fontFamily = Pretendard, fontWeight = FontWeight.ExtraBold, fontSize = 24.sp, color = AppColors.TextMain,
             )
         }
         Spacer(Modifier.height(16.dp))
         if (found) {
             PlateView(v!!.plateNumber!!, v.plateKind)
-            if (!v.plateValid) {
+            if (v.platePartial) {
+                Spacer(Modifier.height(10.dp))
+                Text("뒷자리 4자리만 확실하게 읽었어요 (XX = 앞 숫자, O = 한글 자리는 모름)", fontFamily = Pretendard,
+                    fontSize = 14.sp, color = AppColors.Warn, textAlign = TextAlign.Center)
+            } else if (!v.plateValid) {
                 Spacer(Modifier.height(10.dp))
                 Text("번호 형식이 맞지 않아요. 번호판이 잘 보이게 다시 찍어 주세요.", fontFamily = Pretendard,
                     fontSize = 14.sp, color = AppColors.Warn, textAlign = TextAlign.Center)
@@ -272,7 +291,7 @@ fun formatPlate(n: String): String =
     if (n.length > 4 && n.takeLast(4).all { it.isDigit() } && !n[n.length - 5].isDigit()) n.dropLast(4) + " " + n.takeLast(4) else n
 
 @Composable
-private fun InfoCard(v: VehicleUi) {
+private fun InfoCard(v: VehicleUi, parkingMode: Boolean = false, stallMode: Boolean = false) {
     Column(
         Modifier.fillMaxWidth().shadow(6.dp, RoundedCornerShape(20.dp)).clip(RoundedCornerShape(20.dp)).background(Color.White)
     ) {
@@ -286,6 +305,17 @@ private fun InfoCard(v: VehicleUi) {
             Text("차량 정보", fontFamily = Pretendard, fontWeight = FontWeight.ExtraBold, fontSize = 21.sp, color = Color.White)
         }
         Column(Modifier.padding(horizontal = 20.dp, vertical = 6.dp)) {
+            if (stallMode) {
+                InfoRow(Icons.Rounded.LocalParking, "주차칸", v.stall?.let { "${it}번 칸" } ?: "칸 밖",
+                    valueColor = if (v.stall != null) AppColors.Ok else AppColors.TextMain)
+                Divider()
+            }
+            if (parkingMode && !stallMode) {
+                val parked = v.parkingZone != null && v.parkingZone != "차로" && v.parkingZone != "인도/기타" && !v.nearLine
+                InfoRow(Icons.Rounded.LocalParking, "주차 위치", v.parkingLabel(),
+                    valueColor = if (parked) AppColors.Ok else if (v.parkingZone == null) AppColors.TextSub else AppColors.TextMain)
+                Divider()
+            }
             InfoRow(Icons.Rounded.DirectionsCar, "차량종류", v.categoryLabel())
             Divider()
             if (v.plateNumber != null) {
@@ -358,11 +388,40 @@ private fun BottomButton(icon: ImageVector, label: String, primary: Boolean, mod
     }
 }
 
-/** 원본 사진 위에 차(하늘색)와 번호판(파란 형광) 상자를 그린 사본. */
-fun annotate(src: Bitmap, vehicles: List<VehicleUi>): Bitmap {
+/** 원본 사진 위에 차(하늘색)와 번호판(파란 형광) 상자, 주차라인 모드면 찾은 흰 라인(분홍)을 그린 사본. */
+fun annotate(src: Bitmap, vehicles: List<VehicleUi>, parking: ParkingInfo? = null, stalls: List<StallState>? = null): Bitmap {
     val out = src.copy(Bitmap.Config.ARGB_8888, true)
     val c = Canvas(out)
     val s = max(out.width, out.height) / 400f
+    stalls?.forEach { st ->   // 카메라별 주차칸: 빈칸 초록, 주차 빨강
+        val col = if (st.occupied) 0xFFFF4D4D.toInt() else 0xFF22C55E.toInt()
+        val path = android.graphics.Path().apply {
+            moveTo(st.polygon[0].toFloat(), st.polygon[1].toFloat())
+            for (i in 1 until st.polygon.size / 2) lineTo(st.polygon[i * 2].toFloat(), st.polygon[i * 2 + 1].toFloat())
+            close()
+        }
+        c.drawPath(path, Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL; color = (col and 0x00FFFFFF) or 0x40000000 })
+        c.drawPath(path, Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 2.5f * s; color = col })
+        val n = st.polygon.size / 2
+        val cx = (0 until n).sumOf { st.polygon[it * 2] }.toFloat() / n; val cy = (0 until n).sumOf { st.polygon[it * 2 + 1] }.toFloat() / n
+        val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = col; textSize = 13f * s; textAlign = Paint.Align.CENTER; isFakeBoldText = true }
+        val label = "${st.id}번 " + if (st.occupied) "주차" else "빈칸"
+        val w = tp.measureText(label)
+        c.drawRoundRect(RectF(cx - w / 2 - 4 * s, cy - 12 * s, cx + w / 2 + 4 * s, cy + 5 * s), 4 * s, 4 * s,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xCC000000.toInt() })
+        c.drawText(label, cx, cy, tp)
+    }
+    if (parking != null) {
+        val guide = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1f * s; color = 0x99FFFFFF.toInt() }
+        val line = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 3f * s; color = 0xFFFF2EC8.toInt(); strokeCap = Paint.Cap.ROUND }
+        val (vx, vy) = parking.vanishingPoint
+        val h = out.height.toDouble()
+        parking.lines.forEachIndexed { i, l ->
+            // 소실점에서 사진 아래 끝까지 얇은 안내선, 실제로 찾은 부분은 굵게
+            c.drawLine(vx.toFloat(), vy.toFloat(), parking.bottomX[i].toFloat(), h.toFloat(), guide)
+            c.drawLine(l[0].toFloat(), l[1].toFloat(), l[2].toFloat(), l[3].toFloat(), line)
+        }
+    }
     val car = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 2.5f * s; color = 0xCC7FD3FF.toInt() }
     val glow = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 7f * s; color = 0x6639B6FF }
     val plate = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 3f * s; color = 0xFF39B6FF.toInt() }

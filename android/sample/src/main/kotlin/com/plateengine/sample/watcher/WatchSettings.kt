@@ -17,8 +17,10 @@ data class WatchSettings(
     val processExisting: Boolean = false,
     /** 휴대폰을 켜면 자동으로 감시 시작 */
     val startOnBoot: Boolean = false,
+    /** CCTV 주차 분석: 사진은 그대로 두고 칸별 주차/빈칸·번호판을 분석해 기록만 남긴다 (백업 폴더 필요 없음) */
+    val cctv: Boolean = false,
 ) {
-    val ready get() = watchUri != null && backupUri != null
+    val ready get() = watchUri != null && (cctv || backupUri != null)
 
     fun save(context: Context) {
         prefs(context).edit()
@@ -29,6 +31,7 @@ data class WatchSettings(
             .putBoolean("moveUnrecognized", moveUnrecognized)
             .putBoolean("existing", processExisting)
             .putBoolean("boot", startOnBoot)
+            .putBoolean("cctv", cctv)
             .apply()
     }
 
@@ -45,6 +48,7 @@ data class WatchSettings(
                 moveUnrecognized = p.getBoolean("moveUnrecognized", true),
                 processExisting = p.getBoolean("existing", false),
                 startOnBoot = p.getBoolean("boot", false),
+                cctv = p.getBoolean("cctv", false),
             )
         }
 

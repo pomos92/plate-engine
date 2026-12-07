@@ -11,7 +11,8 @@ from .ocr_prep import prep_plate
 
 class PlateOCR:
     def __init__(self, model_path):
-        self.sess = ort.InferenceSession(model_path, providers=["CPUExecutionProvider"])
+        with open(model_path, "rb") as f:   # 경로 대신 내용으로 (한글 경로 안전)
+            self.sess = ort.InferenceSession(f.read(), providers=["CPUExecutionProvider"])
         with open(os.path.splitext(model_path)[0] + "_chars.json", encoding="utf-8") as f:
             meta = json.load(f)
         self.chars, self.blank = meta["chars"], meta["blank"]

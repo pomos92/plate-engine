@@ -38,13 +38,17 @@ def find_fonts():
 FONTS = None
 
 
-def _font(size):
+def _font(size, path=None):
     global FONTS
     if FONTS is None:
         FONTS = find_fonts()
         if not FONTS:
             raise RuntimeError("한글 글꼴(.ttf)이 필요합니다: train/fonts/ 에 넣어주세요")
-    return ImageFont.truetype(random.choice(FONTS), size)
+    return ImageFont.truetype(path or random.choice(FONTS), size)
+
+
+# 숫자 전용 글꼴: 실제 번호판 숫자는 좁고 긴 모양이라, 숫자만 이런 글꼴로 그리는 번호판을 섞는다
+DIGIT_FONTS = sorted(glob.glob(os.path.join(os.path.dirname(__file__), "fonts", "digits", "*.ttf")))
 
 
 def rand_hangul(kind):
@@ -73,24 +77,47 @@ def rand_type_code(three):
     return str(random.randint(80, 99))
 
 
-def _draw_text_fit(draw, box, text, font_size, fill, spacing=0.0):
-    """box(x0,y0,x1,y1) 안에 text를 가로로 꽉 차게 그림 (글자별 간격 균등)."""
+def _draw_text_fit(draw, box, text, font_size, fill, spacing=0.0, style=None):
+    """box(x0,y0,x1,y1) 안에 text를 가로로 꽉 차게 그림 (글자별 간격 균등).
+    style: 번호판 하나에서 같이 쓰는 (한글 글꼴, 숫자 글꼴, 글자 가로 배율). 없으면 새로 고른다.
+    글자마다 따로 그려 가로로 줄여 붙인다 (좁고 긴 실제 번호판 글자 흉내)."""
     x0, y0, x1, y1 = box
-    font = _font(font_size)
-    widths = [draw.textbbox((0, 0), c, font=font)[2] for c in text]
-    total = sum(widths)
+    if style is None:
+        style = plate_style()
+    kfont, dfont, xs = style
+    img = draw._image
+    fonts = [_font(font_size, dfont if (c.isdigit() and dfont) else kfont) for c in text]
+    glyphs = []
+    for c, f in zip(text, fonts):
+        bb = draw.textbbox((0, 0), c, font=f)
+        gw, gh = max(1, bb[2] - bb[0]), max(1, bb[3] - bb[1])
+        g = Image.new("L", (gw + 4, gh + 4), 0)
+        ImageDraw.Draw(g).text((2 - bb[0], 2 - bb[1]), c, font=f, fill=255)
+        if c.isdigit() and xs != 1.0:
+            g = g.resize((max(1, int(g.width * xs)), g.height), Image.LANCZOS)
+        glyphs.append(g)
+    total = sum(g.width for g in glyphs)
+    tallest = max(g.height for g in glyphs)
+    if total > (x1 - x0) or tallest > (y1 - y0) * 1.05:  # 넘치면 글꼴 크기 줄임
+        k = min((x1 - x0) / total, (y1 - y0) / tallest) * 0.98
+        return _draw_text_fit(draw, box, text, max(8, int(font_size * k)), fill, spacing, style)
     gap = max(0.0, (x1 - x0 - total) / max(len(text) - 1, 1)) if len(text) > 1 else 0
-    if total > (x1 - x0):  # 넘치면 글꼴 크기 줄임
-        return _draw_text_fit(draw, box, text, int(font_size * (x1 - x0) / total * 0.98), fill)
-    if len(text) == 1:
-        x = (x0 + x1 - total) / 2
-    else:
-        x = x0
-    for c, w in zip(text, widths):
-        bb = draw.textbbox((0, 0), c, font=font)
-        cy = (y0 + y1) / 2 - (bb[1] + bb[3]) / 2
-        draw.text((x, cy), c, font=font, fill=fill)
-        x += w + gap
+    x = (x0 + x1 - total) / 2 if len(text) == 1 else x0
+    for c, g in zip(text, glyphs):
+        cy = (y0 + y1) / 2 - g.height / 2
+        img.paste(Image.new("RGB", g.size, fill), (int(x), int(cy)), g)
+        x += g.width + gap
+
+
+def plate_style():
+    """번호판 한 장의 글꼴 조합: 한글 글꼴, 숫자 글꼴(절반은 좁은 숫자 전용 글꼴), 숫자 가로 배율."""
+    global FONTS
+    if FONTS is None:
+        _font(10)
+    k = random.choice(FONTS)
+    d = random.choice(DIGIT_FONTS) if DIGIT_FONTS and random.random() < 0.5 else k
+    xs = random.uniform(0.62, 1.0) if random.random() < 0.6 else 1.0
+    return k, d, xs
 
 
 COLORS = {
@@ -124,6 +151,7 @@ def render_plate():
     bg = tuple(int(np.clip(c + random.randint(-25, 25), 0, 255)) for c in bg)
     hangul = rand_hangul(kind)
     serial = rand_digits(4)
+    st = plate_style()
 
     if not two:
         W, H = 520, 110
@@ -146,7 +174,7 @@ def render_plate():
             d.text((9, 60), "KOR", font=_font(13), fill=(60, 60, 70))
             left = 46
         d.rectangle([2, 2, W - 3, H - 3], outline=(40, 40, 40), width=3)
-        _draw_text_fit(d, (left, 10, W - 25, H - 10), label, 96, fg)
+        _draw_text_fit(d, (left, 10, W - 25, H - 10), label, 96, fg, style=st)
     else:
         W, H = 335, 170
         img = Image.new("RGB", (W, H), bg)
@@ -158,8 +186,8 @@ def render_plate():
         bottom = hangul + serial
         label = region + code + hangul + serial
         tw = 46 * len(top) + 30
-        _draw_text_fit(d, ((W - tw) / 2, 8, (W + tw) / 2, 62), top, 52, fg)
-        _draw_text_fit(d, (18, 64, W - 18, H - 8), bottom, 100, fg)
+        _draw_text_fit(d, ((W - tw) / 2, 8, (W + tw) / 2, 62), top, 52, fg, style=st)
+        _draw_text_fit(d, (18, 64, W - 18, H - 8), bottom, 100, fg, style=st)
         # 볼트 구멍
         for bx in (40, W - 40):
             d.ellipse([bx - 5, 30, bx + 5, 40], fill=tuple(int(c * 0.7) for c in bg))
@@ -205,15 +233,15 @@ def augment(img):
     src = np.float32([[px, py], [W - px, py], [W - px, H - py], [px, H - py]])
     dst = src + np.float32([[random.uniform(-0.025, 0.025) * w, random.uniform(-0.1, 0.1) * h] for _ in range(4)])
     if random.random() < 0.6:  # 기울기 (번호판 찾기에서 대부분 바로잡지만 남는 오차 대비)
-        a = np.radians(random.uniform(-7, 7)); c, s_ = np.cos(a), np.sin(a)
+        a = np.radians(random.uniform(-10, 10)); c, s_ = np.cos(a), np.sin(a)
         ctr = dst.mean(0)
         dst = (dst - ctr) @ np.float32([[c, s_], [-s_, c]]) + ctr
     if random.random() < 0.4:  # 옆에서 찍은 원근: 한쪽 세로가 짧아짐
         k = random.uniform(0, 0.22) * h
         if random.random() < 0.5: dst[1, 1] += k; dst[2, 1] -= k
         else: dst[0, 1] += k; dst[3, 1] -= k
-    if random.random() < 0.3:  # 기울어진 글자(전단 변형)
-        k = random.uniform(-0.25, 0.25) * h
+    if random.random() < 0.5:  # 기울어진 글자(전단 변형): 비스듬히 찍힌 CCTV·블랙박스 사진에서 흔함
+        k = random.uniform(-0.45, 0.45) * h
         dst[0, 0] += k; dst[1, 0] += k
     M = cv2.getPerspectiveTransform(src, dst)
     img = cv2.warpPerspective(img, M, (W, H), borderMode=cv2.BORDER_REPLICATE)
@@ -227,7 +255,8 @@ def augment(img):
     y1 = int(by1 + random.uniform(0, my) - random.uniform(0, 0.06 * h))
     img = img[max(0, y0):min(H, y1), max(0, x0):min(W, x1)]
     # 해상도 저하
-    s = random.uniform(0.15, 1.0)
+    # 작게 찍힌 번호판(가로 60~100px)이 많아서 낮은 해상도를 더 자주
+    s = random.uniform(0.12, 0.35) if random.random() < 0.4 else random.uniform(0.15, 1.0)
     small = cv2.resize(img, (max(8, int(img.shape[1] * s)), max(4, int(img.shape[0] * s))),
                        interpolation=cv2.INTER_AREA)
     img = cv2.resize(small, (img.shape[1], img.shape[0]))

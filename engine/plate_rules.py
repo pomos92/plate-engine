@@ -56,3 +56,19 @@ def parse(text: str):
         "category_by_number": cls,   # 승용/승합/화물/특수
         "usage": usage,
     }
+
+
+# 뒷자리 4자리만 확실할 때 쓰는 표기: 앞 숫자(XX)와 한글(O)은 모름. 예: XXO1234 (Dustin 2026-12-07)
+PARTIAL_PREFIX = "XXO"
+
+
+def tail4(text: str):
+    """규칙에 안 맞는 읽기에서 뒷자리 숫자 4자리를 꺼낸다. 앞에 한글이 있거나(…가1234) 전체 글자 수가 번호판 길이(7~8)일 때만.
+    아니면 None (숫자 몇 개만 읽힌 조각은 버린다)."""
+    t = text.replace(" ", "")
+    if len(t) < 5 or not t[-4:].isdigit():
+        return None
+    before = t[-5]
+    if before in PLATE_HANGUL or len(t) in (7, 8):
+        return t[-4:]
+    return None

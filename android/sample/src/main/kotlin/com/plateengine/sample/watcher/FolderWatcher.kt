@@ -4,6 +4,8 @@ import android.content.Context
 import android.provider.DocumentsContract
 import androidx.exifinterface.media.ExifInterface
 import com.plateengine.PlateEngine
+import com.plateengine.core.AnalyzeResult
+import com.plateengine.core.StallConfig
 import com.plateengine.sample.decodeForEngine
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -14,10 +16,16 @@ import java.util.Locale
  * 번호를 읽어 '년월일시분초_번호' 로 이름을 바꿔 백업 폴더의 같은 하위 폴더 위치로 옮긴다.
  * 휴대폰 저장소는 변경 알림이 폴더마다 오지 않아서 PC 버전처럼 몇 초마다 확인하는 방식.
  */
-class FolderWatcher(private val context: Context, private val settings: WatchSettings, private val engine: PlateEngine) {
+class FolderWatcher(
+    private val context: Context,
+    private val settings: WatchSettings,
+    private val engine: PlateEngine,
+    /** CCTV 분석일 때 하위 폴더 경로에 맞는 카메라 (id, 칸 설정). 없으면 null */
+    private val cameraFor: (List<String>) -> Pair<String, StallConfig>? = { null },
+) {
     private val resolver = context.contentResolver
     private val watch = Saf(resolver, settings.watchUri!!)
-    private val backup = Saf(resolver, settings.backupUri!!)
+    private val backup by lazy { Saf(resolver, settings.backupUri!!) }
 
     private class Pending(var size: Long, var modified: Long, var stable: Int, val firstSeen: Long)
 
@@ -65,10 +73,10 @@ class FolderWatcher(private val context: Context, private val settings: WatchSet
     private fun scan(): List<Found> {
         val out = ArrayList<Found>()
         fun walk(dirId: String, path: List<String>, depth: Int) {
-            if (depth > 12) return
+            if (depth > 40) return
             for (e in watch.children(dirId)) {
                 if (e.isDir) {
-                    if (!e.name.startsWith(".")) walk(e.id, path + e.name, depth + 1)
+                    if (!e.name.startsWith(".") && e.name != RESULT_DIR) walk(e.id, path + e.name, depth + 1)
                 } else if (NameRules.isImage(e.name, e.mime)) out += Found(e, path)
             }
         }
@@ -77,6 +85,7 @@ class FolderWatcher(private val context: Context, private val settings: WatchSet
     }
 
     private fun process(f: Found) {
+        if (settings.cctv) return processCctv(f)
         val e = f.entry
         val src = watch.uri(e.id)
         val now = System.currentTimeMillis()
@@ -110,6 +119,50 @@ class FolderWatcher(private val context: Context, private val settings: WatchSet
             ignored += e.id
             log(f, null, null, null, "", "오류: ${ex.message}")
             WatchState.add(WatchLog(now, f.display(), null, null, ex.message ?: "처리 실패"))
+        }
+    }
+
+    /** CCTV 주차 분석: 사진은 그대로 두고, 감시 폴더의 _분석결과/분석기록.csv 에 한 줄 남긴다 (PC 버전과 같은 형식). */
+    private fun processCctv(f: Found) {
+        val e = f.entry
+        val src = watch.uri(e.id)
+        val now = System.currentTimeMillis()
+        ignored += e.id   // 한 번만 분석 (사진은 그대로 남는다)
+        try {
+            val cam = cameraFor(f.path)
+            val r = engine.analyze(decodeForEngine(resolver, src), parking = true, stalls = cam?.second)
+            val plates = r.vehicles.mapNotNull { v -> v.plate?.takeIf { it.validFormat || it.partial }?.number?.replace(" ", "") }
+            val summary = cctvSummary(r)
+            cctvLog(f, r, cam?.second?.camera, plates)
+            WatchState.add(WatchLog(now, f.display(), null, plates.firstOrNull(), summary = summary, uri = src, cameraId = cam?.first))
+        } catch (ex: Exception) {
+            WatchState.add(WatchLog(now, f.display(), null, null, ex.message ?: "분석 실패", uri = src))
+        }
+    }
+
+    private fun cctvLog(f: Found, r: AnalyzeResult, camera: String?, plates: List<String>) {
+        runCatching {
+            val dir = watch.ensureDirs(listOf(RESULT_DIR), dirCache)
+            val existing = watch.children(dir).firstOrNull { !it.isDir && it.name == CCTV_LOG }
+            val uri = existing?.let { watch.uri(it.id) } ?: watch.createFile(dir, "text/csv", CCTV_LOG)
+            val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.KOREA)
+            val st = r.stalls
+            val sb = StringBuilder()
+            if (existing == null) sb.append('\uFEFF').append(NameRules.csvRow(listOf("분석시각", "사진", "카메라", "빈칸", "주차", "칸별", "번호판", "결과그림")))
+            sb.append(NameRules.csvRow(listOf(fmt.format(Date()), f.display(), camera ?: "",
+                st?.count { !it.occupied }?.toString() ?: "", st?.count { it.occupied }?.toString() ?: "",
+                st?.joinToString(" ") { "${it.id}:${if (it.occupied) "주차" else "빈칸"}" } ?: "",
+                plates.joinToString(" "), "")))
+            append(uri, sb.toString().toByteArray(Charsets.UTF_8))
+        }
+    }
+
+    private fun append(uri: android.net.Uri, bytes: ByteArray) {
+        try {
+            resolver.openOutputStream(uri, "wa")!!.use { it.write(bytes) }
+        } catch (_: Exception) {
+            val old = resolver.openInputStream(uri)?.use { it.readBytes() } ?: ByteArray(0)
+            resolver.openOutputStream(uri, "wt")!!.use { it.write(old + bytes) }
         }
     }
 
@@ -158,5 +211,14 @@ class FolderWatcher(private val context: Context, private val settings: WatchSet
     companion object {
         const val STABLE_POLLS = 1   // 한 번 더 확인했을 때 크기/시각이 같으면 다 써진 것으로 본다
         const val GIVE_UP_MS = 120_000L
+        const val RESULT_DIR = "_분석결과"
+        const val CCTV_LOG = "분석기록.csv"
+
+        /** "빈칸 2 · 주차 1 · 차 3대" */
+        fun cctvSummary(r: AnalyzeResult): String {
+            val cars = r.vehicles.count { it.detectorLabel != null }
+            val st = r.stalls
+            return (if (st != null) "빈칸 ${st.count { !it.occupied }} · 주차 ${st.count { it.occupied }} · " else "") + "차 ${cars}대"
+        }
     }
 }
