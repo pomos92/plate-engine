@@ -94,12 +94,14 @@ class VehicleEngine:
         return best
 
     SMALL_CAR_W = 420   # 차 상자가 이보다 좁으면 번호판 글자가 10px 안팎이라 확대해서도 읽어 본다
+    SMALL_PLATE_W = 110  # 찾은 번호판이 이보다 좁아도 확대해서 다시 읽어 본다 (차는 크게 잡혔지만 번호판이 작은 CCTV)
 
     def read_plate_any_size(self, bgr, box):
         """작게 찍힌 차(CCTV·블랙박스 저해상도)는 차 영역을 2배로 키워서도 읽고, 더 그럴듯한 쪽을 쓴다."""
         plate = self.read_plate(bgr, box)
         x0, y0, x1, y1 = box
-        if x1 - x0 >= self.SMALL_CAR_W or x1 <= x0 or y1 <= y0:
+        small_plate = plate is not None and plate["box"][2] - plate["box"][0] < self.SMALL_PLATE_W
+        if (x1 - x0 >= self.SMALL_CAR_W and not small_plate) or x1 <= x0 or y1 <= y0:
             return plate
         k = 2.0
         big = cv2.resize(bgr[y0:y1, x0:x1], None, fx=k, fy=k, interpolation=cv2.INTER_CUBIC)
@@ -124,7 +126,8 @@ class VehicleEngine:
         """parking=True: CCTV 사진용. 바닥의 흰 주차라인으로 구역을 나누고 차량마다 구역을 붙인다.
         stalls: 카메라별 주차칸 설정(stall_map 설정 dict). 주면 칸마다 주차/빈칸, 차마다 칸 번호를 붙인다."""
         H, W = bgr.shape[:2]
-        vehicles = self.detector.detect(bgr)
+        # CCTV 화면(넓은 사진)은 조각으로 나눠서도 찾는다 (가장자리·멀리 있는 차)
+        vehicles = self.detector.detect_tiled(bgr) if parking or stalls is not None else self.detector.detect(bgr)
         if not vehicles:  # 번호판만 크게 찍은 사진 등: 전체를 하나의 차량 영역으로
             vehicles = [{"label": None, "score": 0.0, "box": (0, 0, W, H)}]
         items = []
@@ -170,6 +173,18 @@ class VehicleEngine:
             inter = ix * iy
             return inter / max(1e-6, (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter)
 
+        # 1) 번호판을 그 번호판을 품은 차들 중 맨 앞 차(상자 아래 끝이 가장 아래)로 옮긴다.
+        #    예: 뒤차 상자 안에서 앞차 번호판을 읽었는데, 앞차 자신은 못 읽은 경우
+        for a in items:
+            p = a["plate"]
+            if not p:
+                continue
+            pcx = (p["box"][0] + p["box"][2]) / 2; pcy = (p["box"][1] + p["box"][3]) / 2
+            owners = [b for b in items if b["box"][0] <= pcx <= b["box"][2] and b["box"][1] <= pcy <= b["box"][3]]
+            front = max(owners, key=lambda b: b["box"][3]) if owners else a
+            if front is not a and not front["plate"]:
+                front["plate"], a["plate"] = p, None
+        # 2) 같은 번호판을 두 차가 모두 읽었으면 앞차에만 남긴다
         for i, a in enumerate(items):
             for b in items[i + 1:]:
                 if a["plate"] and b["plate"] and iou(a["plate"]["box"], b["plate"]["box"]) > 0.4:

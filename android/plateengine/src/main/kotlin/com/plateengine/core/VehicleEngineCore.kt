@@ -180,6 +180,15 @@ class VehicleEngineCore(private val ocr: PlateOcr) {
             val ua = (a.x1 - a.x0).toDouble() * (a.y1 - a.y0) + (b.x1 - b.x0).toDouble() * (b.y1 - b.y0) - inter
             return inter / maxOf(1e-6, ua)
         }
+        // 1) 번호판을 그 번호판을 품은 차들 중 맨 앞 차(상자 아래 끝이 가장 아래)로 옮긴다
+        for (i in plates.indices) {
+            val p = plates[i] ?: continue
+            val pcx = (p.box.x0 + p.box.x1) / 2.0; val pcy = (p.box.y0 + p.box.y1) / 2.0
+            val owners = boxes.indices.filter { boxes[it].x0 <= pcx && pcx <= boxes[it].x1 && boxes[it].y0 <= pcy && pcy <= boxes[it].y1 }
+            val front = owners.maxByOrNull { boxes[it].y1 } ?: i
+            if (front != i && plates[front] == null) { plates[front] = p; plates[i] = null }
+        }
+        // 2) 같은 번호판을 두 차가 모두 읽었으면 앞차에만 남긴다
         for (i in plates.indices) for (j in i + 1 until plates.size) {
             val a = plates[i]; val b = plates[j]
             if (a != null && b != null && iou(a.box, b.box) > 0.4) {
