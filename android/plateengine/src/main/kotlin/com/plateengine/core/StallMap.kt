@@ -53,6 +53,8 @@ object StallMap {
     private const val SAME_DIV = 15.0
     private const val FOOT = 1.0 / 3
     private const val OCCUPY = 0.4
+    /** 한 상자가 아무도 차지하지 않은 옆 칸 바닥도 이만큼 덮으면 그 칸도 주차 (Python OCCUPY_SPAN) */
+    private const val OCCUPY_SPAN = 0.35
 
     private fun mask(img: Mat, boxes: List<Box>, k: Int): Mat {
         val hls = Mat(); Imgproc.cvtColor(img, hls, Imgproc.COLOR_BGR2HLS)
@@ -206,8 +208,19 @@ object StallMap {
                 if (cur == null || bo > cur.first) best[bid] = bo to vi
             }
         }
+        // 밤에 붙어 선 두 대가 한 상자로 잡히면 그 상자는 두 칸에 걸친다: 비어 있는 옆 칸도 주차로 본다
+        val span = HashMap<Int, Pair<Double, Int>>()
+        boxes.forEachIndexed { vi, box ->
+            for ((id, p) in polys) {
+                if (best.containsKey(id) || id == perVehicle[vi]) continue
+                val o = footOverlap(p, box, width, height)
+                val cur = span[id]
+                if (o >= OCCUPY_SPAN && (cur == null || o > cur.first)) span[id] = o to vi
+            }
+        }
         val states = polys.map { (id, p) ->
-            StallState(id, DoubleArray(p.size) { Math.round(p[it] * 10) / 10.0 }, best.containsKey(id), best[id]?.second)
+            val hit = best[id] ?: span[id]
+            StallState(id, DoubleArray(p.size) { Math.round(p[it] * 10) / 10.0 }, hit != null, hit?.second)
         }
         return states to perVehicle
     }

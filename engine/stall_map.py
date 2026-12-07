@@ -33,6 +33,7 @@ SAME_DIV = 15.0        # 앞선을 따라 이만큼 가까운 나누는 선은 �
 # 판정
 FOOT = 1 / 3           # 차 박스 아래쪽 이 비율을 바닥 자리로 본다
 OCCUPY = 0.4           # 바닥 자리의 이 비율 이상이 칸 안이면 그 칸에 주차
+OCCUPY_SPAN = 0.35     # 한 상자가 옆 칸 바닥도 이만큼 덮으면 그 칸도 주차로 본다 (밤에 붙어 선 두 대가 한 상자로 잡히는 경우)
 
 
 def _mask(img, boxes, k):
@@ -172,6 +173,19 @@ def occupancy(cfg, image_size, vehicle_boxes):
             vehicle_stall[vi] = sid
             if sid not in best or ov > best[sid][0]:
                 best[sid] = (ov, vi)
-    stalls = [{"stall": sid, "polygon": [[round(x, 1), round(y, 1)] for x, y in poly],
-               "occupied": sid in best, "vehicle": best[sid][1] if sid in best else None} for sid, poly in polys]
+    # 2) 아무 차도 차지하지 않은 칸을 한 상자가 넉넉히 덮고 있으면 그 칸도 주차.
+    #    어두운 차 두 대가 겹쳐 서 있으면 검출기가 한 상자로 묶는데, 그 상자는 두 칸에 걸친다.
+    span = {}
+    for vi, box in enumerate(vehicle_boxes):
+        for sid, poly in polys:
+            if sid in best or sid == vehicle_stall[vi]:
+                continue
+            ov = _foot_overlap(poly, box, W, H)
+            if ov >= OCCUPY_SPAN and (sid not in span or ov > span[sid][0]):
+                span[sid] = (ov, vi)
+    stalls = []
+    for sid, poly in polys:
+        hit = best.get(sid) or span.get(sid)
+        stalls.append({"stall": sid, "polygon": [[round(x, 1), round(y, 1)] for x, y in poly],
+                       "occupied": hit is not None, "vehicle": hit[1] if hit else None})
     return stalls, vehicle_stall

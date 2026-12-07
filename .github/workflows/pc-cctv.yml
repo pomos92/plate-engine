@@ -33,6 +33,7 @@ jobs:
             --collect-all mediapipe \
             --add-data "models;models" \
             --add-data "train/fonts;train/fonts" \
+            --add-data "pc/cameras;pc/cameras" \
             --hidden-import engine.engine --hidden-import engine.stall_map --hidden-import engine.parking_lines \
             --hidden-import recognize \
             --paths . \

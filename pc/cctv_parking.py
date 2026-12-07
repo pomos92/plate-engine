@@ -68,6 +68,34 @@ def safe_name(name):
     return re.sub(r'[\\/:*?"<>|]+', "_", name).strip() or "카메라"
 
 
+def install_preset_cameras():
+    """프로그램에 같이 넣은 카메라 칸(pc/cameras)을 처음 한 번 칸 폴더에 복사한다. 지운 카메라는 다시 넣지 않는다."""
+    import shutil
+    src = os.path.join(ROOT, "pc", "cameras")
+    if not os.path.isdir(src):
+        return []
+    s = load_settings()
+    new = []
+    done = set(s.get("presets_done") or [])
+    d = data_dir("stalls")
+    changed = False
+    for f in sorted(os.listdir(src)):
+        if not f.lower().endswith(".json") or f in done:
+            continue
+        if not os.path.exists(os.path.join(d, f)):
+            shutil.copy(os.path.join(src, f), os.path.join(d, f))
+            new.append(os.path.join(d, f))
+            jpg = os.path.splitext(f)[0] + ".jpg"
+            if os.path.exists(os.path.join(src, jpg)):
+                shutil.copy(os.path.join(src, jpg), os.path.join(d, jpg))
+        done.add(f); changed = True
+    if changed:
+        if new and not s.get("camera"):   # 고른 카메라가 없으면 새로 넣은 카메라를 고른다
+            s["camera"] = new[0]
+        s["presets_done"] = sorted(done); save_settings(s)
+    return new
+
+
 def list_cameras():
     """[(파일 경로, 설정)]"""
     from engine import stall_map
@@ -171,7 +199,8 @@ def analyze_and_draw(bgr, cfg, lines):
     from PIL import Image
     from recognize import draw
     with _analyze_lock:
-        res = engine().analyze(bgr, parking=lines, stalls=cfg)
+        # 카메라 칸을 쓰면 흰 주차라인 구역(도로용)은 쓰지 않는다: 주차장 칸 사진에서는 벽·턱을 라인으로 잡는다
+        res = engine().analyze(bgr, parking=bool(lines) and cfg is None, stalls=cfg)
     k = max(1.0, 1280 / bgr.shape[1])   # 작은 사진은 키워서 그려야 글자가 사진을 덮지 않는다
     big = cv2.resize(bgr, None, fx=k, fy=k, interpolation=cv2.INTER_CUBIC) if k > 1 else bgr
     shown = dict(res)
@@ -657,6 +686,10 @@ def run_gui(open_path=None, open_editor=False, open_region=False):
             w = min(1280, self.winfo_screenwidth() - 20)
             h = min(800, self.winfo_screenheight() - 90)
             self.geometry(f"{w}x{h}+0+0")
+            try:
+                install_preset_cameras()
+            except Exception:
+                pass
             self.settings = load_settings()
             self.cur_path, self.cur_bgr, self.view = None, None, None
             top = tk.Frame(self, bg="#071c4a"); top.pack(fill="x")
@@ -951,10 +984,26 @@ def run_gui(open_path=None, open_editor=False, open_region=False):
             self.refresh_cameras(path); self.camera_changed()
 
         def new_camera(self):
-            path = filedialog.askopenfilename(title="칸을 정할 CCTV 사진 (차가 적은 사진이 좋아요)", filetypes=IMAGE_TYPES,
+            path = filedialog.askopenfilename(title="칸을 정할 CCTV 사진 (차가 적은 사진이 좋아요) 또는 받은 칸 파일(.json)",
+                                              filetypes=[IMAGE_TYPES[0], ("칸 파일", "*.json"), IMAGE_TYPES[1]],
                                               initialdir=self.settings.get("last_dir") or None)
             if not path:
                 return
+            if path.lower().endswith(".json"):   # 받은 칸 파일 불러오기
+                import shutil
+                from engine import stall_map
+                try:
+                    cfg = stall_map.load(path)
+                except Exception as e:
+                    messagebox.showerror(APP_NAME, f"칸 파일을 읽지 못했어요: {e}"); return
+                dest = os.path.join(data_dir("stalls"), safe_name(cfg["camera"]) + ".json")
+                if os.path.exists(dest) and not messagebox.askyesno(APP_NAME, f"'{cfg['camera']}' 카메라가 이미 있어요. 덮어쓸까요?"):
+                    return
+                shutil.copy(path, dest)
+                jpg = os.path.splitext(path)[0] + ".jpg"
+                if os.path.exists(jpg):
+                    shutil.copy(jpg, os.path.splitext(dest)[0] + ".jpg")
+                self.on_saved(dest); return
             self.status.config(text="칸 찾는 중…")
             def work():
                 from engine import stall_map

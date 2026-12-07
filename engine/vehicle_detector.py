@@ -51,6 +51,8 @@ class VehicleDetector:
                 if d["score"] < TILE_MIN_SCORE:   # 조각에서만 잡힌 약한 상자는 헛것이 많다
                     continue
                 dets.append({**d, "box": (bx0 + x0, by0, bx1 + x0, by1)})
+        # 화면 거의 전체를 덮는 상자(건물·벽을 버스로 보는 경우 등)는 CCTV 화면에서 차가 아니다
+        dets = [d for d in dets if d["box"][2] - d["box"][0] < 0.85 * W]
         return _merge(dets)
 
 
