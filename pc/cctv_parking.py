@@ -172,7 +172,7 @@ def analyze_and_draw(bgr, cfg, lines):
     big = cv2.resize(bgr, None, fx=k, fy=k, interpolation=cv2.INTER_CUBIC) if k > 1 else bgr
     shown = dict(res)
     # CCTV 화면에서는 "차를 못 찾으면 사진 전체를 차 한 대로" 보는 예비 상자를 그리지 않는다
-    shown["vehicles"] = [v for v in res["vehicles"] if v["detector"]["label"] or v.get("plate")]
+    shown["vehicles"] = [v for v in res["vehicles"] if v["detector"]["label"] or (v.get("plate") and v["plate"]["valid_format"])]
     tmp = os.path.join(data_dir(), f"_draw_{threading.get_ident()}.png")
     draw(big, scale_result(shown, k), tmp)
     img = Image.open(tmp).copy()
@@ -192,7 +192,8 @@ CSV_HEAD = ["분석시각", "사진", "카메라", "빈칸", "주차", "칸별",
 def csv_row(res, rel, camera, img_rel, moved_rel=""):
     import time
     st = (res.get("stalls") or {}).get("stalls")
-    plates = [v["plate"]["number"] for v in res["vehicles"] if v.get("plate")]
+    plates = [v["plate"]["number"] for v in res["vehicles"]
+              if v.get("plate") and (v["detector"]["label"] or v["plate"]["valid_format"])]
     return [time.strftime("%Y-%m-%d %H:%M:%S"), rel, camera or "",
             "" if st is None else sum(1 for x in st if not x["occupied"]),
             "" if st is None else sum(1 for x in st if x["occupied"]),
