@@ -2,7 +2,7 @@ name: PC CCTV 주차 분석 (Windows)
 
 on:
   push:
-    branches: [main, claude/project-thread-3zdjbr]
+    branches: [main, claude/project-thread-3zdjbr, claude/project-thread-hyixc4]
     paths: ["pc/**", "engine/**", "models/**", "recognize.py", ".github/workflows/pc-cctv.yml"]
   workflow_dispatch:
 
@@ -30,6 +30,8 @@ jobs:
       - name: Build exe
         run: |
           pyinstaller --noconfirm --windowed --name PlateCCTV \
+            --icon pc/app_icon.ico \
+            --add-data "pc/app_icon.ico;pc" --add-data "pc/app_icon.png;pc" \
             --collect-all mediapipe \
             --add-data "models;models" \
             --add-data "train/fonts;train/fonts" \

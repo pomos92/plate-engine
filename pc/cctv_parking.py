@@ -482,10 +482,23 @@ def run_gui(open_path=None, open_editor=False):
             self.on_saved(path)
             self.destroy()
 
+    def set_window_icon(win):
+        """창 제목줄/작업 표시줄 아이콘 (pc/app_icon.ico, app_icon.png)"""
+        here = os.path.join(ROOT, "pc")
+        try:
+            if os.name == "nt" and os.path.exists(os.path.join(here, "app_icon.ico")):
+                win.iconbitmap(default=os.path.join(here, "app_icon.ico"))
+            elif os.path.exists(os.path.join(here, "app_icon.png")):
+                win._icon_img = tk.PhotoImage(file=os.path.join(here, "app_icon.png"))
+                win.iconphoto(True, win._icon_img)
+        except Exception:
+            pass
+
     class App(tk.Tk):
         def __init__(self):
             super().__init__()
             self.title(APP_NAME)
+            set_window_icon(self)
             # 작은 화면에서는 작업 표시줄에 아래쪽이 가리지 않도록 화면 크기에 맞춘다
             w = min(1280, self.winfo_screenwidth() - 20)
             h = min(800, self.winfo_screenheight() - 90)
