@@ -12,6 +12,10 @@
   python pc/cctv_parking.py --selftest 사진.jpg 결과.json   # 설치 확인: 칸 제안 + 분석 결과를 파일로
   python pc/cctv_parking.py --watchtest 폴더 사진.jpg 결과.json   # 설치 확인: 폴더 감시
 
+[화면 캡처]: 모니터에서 CCTV 화면이 보이는 영역을 한 번 정해 두면 1분(설정 가능)마다 그 영역을 캡처해
+감시 폴더 안 화면캡처 폴더에 넣고, 폴더 감시가 그 사진을 분석합니다.
+  python pc/cctv_parking.py --capturetest 폴더 결과.json   # 설치 확인: 화면 캡처 저장
+
 [폴더 감시]: 폴더를 정해 두면 그 폴더(하위 폴더 포함)에 새로 들어오는 사진을 바로 분석해서
 화면에 띄우고, 결과 그림과 분석기록.csv 를 그 폴더 안 _분석결과 에 남깁니다.
 """
@@ -46,7 +50,7 @@ def settings_path():
 
 def load_settings():
     s = {"camera": None, "parking_lines": True, "last_dir": "", "watch_dir": "", "watch_on": False, "watch_existing": False,
-         "watch_move": True}
+         "watch_move": True, "cap_region": None, "cap_screen": None, "cap_minutes": 1, "cap_on": False}
     try:
         with open(settings_path(), encoding="utf-8") as f:
             s.update(json.load(f))
@@ -172,7 +176,7 @@ def analyze_and_draw(bgr, cfg, lines):
     big = cv2.resize(bgr, None, fx=k, fy=k, interpolation=cv2.INTER_CUBIC) if k > 1 else bgr
     shown = dict(res)
     # CCTV 화면에서는 "차를 못 찾으면 사진 전체를 차 한 대로" 보는 예비 상자를 그리지 않는다
-    shown["vehicles"] = [v for v in res["vehicles"] if v["detector"]["label"] or (v.get("plate") and (v["plate"]["valid_format"] or v["plate"].get("partial")))]
+    shown["vehicles"] = [v for v in res["vehicles"] if v["detector"]["label"] or (v.get("plate") and v["plate"]["valid_format"])]
     tmp = os.path.join(data_dir(), f"_draw_{threading.get_ident()}.png")
     draw(big, scale_result(shown, k), tmp)
     img = Image.open(tmp).copy()
@@ -185,6 +189,62 @@ def analyze_and_draw(bgr, cfg, lines):
 
 # ---------------------------------------------------------------- 폴더 감시
 RESULT_DIR = "_분석결과"
+CAPTURE_DIR = "화면캡처"   # 감시 폴더 안: 화면 캡처 사진을 넣는 곳
+
+
+# ---------------------------------------------------------------- 화면 캡처
+def grab_screen():
+    """모니터 전체(여러 대면 전부)를 실제 픽셀 크기로 찍는다. 영역 좌표는 이 그림 기준."""
+    from PIL import ImageGrab
+    if sys.platform == "win32":
+        return ImageGrab.grab(all_screens=True)
+    return ImageGrab.grab()
+
+
+def capture_region(region):
+    """정해 둔 영역 (x0, y0, x1, y1) 을 찍는다. 모니터 배치가 바뀌어 영역이 화면 밖이면 ValueError."""
+    full = grab_screen()
+    x0, y0, x1, y1 = [int(v) for v in region]
+    x0, y0 = max(0, x0), max(0, y0)
+    x1, y1 = min(full.width, x1), min(full.height, y1)
+    if x1 - x0 < 20 or y1 - y0 < 20:
+        raise ValueError("캡처 영역이 화면 밖이에요. 영역을 다시 정해 주세요.")
+    return full.crop((x0, y0, x1, y1))
+
+
+def save_capture(folder, img, when=None):
+    """감시 폴더/화면캡처/화면캡처_YYYYMMDD_HHMMSS.jpg 로 저장. 다 쓴 뒤 이름을 바꿔 넣어 반쯤 쓴 파일을 분석하지 않게."""
+    import datetime
+    when = when or datetime.datetime.now()
+    d = os.path.join(folder, CAPTURE_DIR)
+    os.makedirs(d, exist_ok=True)
+    base = "화면캡처_" + when.strftime("%Y%m%d_%H%M%S")
+    path = os.path.join(d, base + ".jpg"); n = 2
+    while os.path.exists(path):
+        path = os.path.join(d, f"{base}_{n}.jpg"); n += 1
+    tmp = path + ".part"
+    img.convert("RGB").save(tmp, format="JPEG", quality=95)
+    os.replace(tmp, path)
+    return path
+
+
+def capturetest(folder, out_path):
+    """설치 확인용: 화면 가운데 영역을 캡처해 저장하고, 그 사진을 폴더 감시처럼 분석한 결과를 파일로."""
+    out = {}
+    try:
+        full = grab_screen()
+        w, h = full.size
+        region = (w // 4, h // 4, w * 3 // 4, h * 3 // 4)
+        path = save_capture(folder, capture_region(region))
+        out = {"screen": [w, h], "region": list(region), "saved": os.path.relpath(path, folder),
+               "size": list(read_image(path).shape[:2][::-1])}
+        res, _ = analyze_and_draw(read_image(path), None, False)
+        out["vehicles"] = len(res["vehicles"])
+    except Exception as e:   # 창 모드 exe: 오류 창 대신 파일로
+        import traceback
+        out["error"] = f"{e}\n{traceback.format_exc()}"
+    with open(out_path, "w", encoding="utf-8") as f:
+        json.dump(out, f, ensure_ascii=False, indent=2)
 IMAGE_EXT = (".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff")
 CSV_HEAD = ["분석시각", "사진", "카메라", "빈칸", "주차", "칸별", "번호판", "결과그림", "옮긴위치"]
 
@@ -193,7 +253,7 @@ def csv_row(res, rel, camera, img_rel, moved_rel=""):
     import time
     st = (res.get("stalls") or {}).get("stalls")
     plates = [v["plate"]["number"] for v in res["vehicles"]
-              if v.get("plate") and (v["detector"]["label"] or v["plate"]["valid_format"] or v["plate"].get("partial"))]
+              if v.get("plate") and (v["detector"]["label"] or v["plate"]["valid_format"])]
     return [time.strftime("%Y-%m-%d %H:%M:%S"), rel, camera or "",
             "" if st is None else sum(1 for x in st if not x["occupied"]),
             "" if st is None else sum(1 for x in st if x["occupied"]),
@@ -402,7 +462,7 @@ def _selftest(image, out_path):
 
 
 # ---------------------------------------------------------------- 화면
-def run_gui(open_path=None, open_editor=False):
+def run_gui(open_path=None, open_editor=False, open_region=False):
     import tkinter as tk
     from tkinter import filedialog, messagebox, ttk
 
@@ -530,6 +590,65 @@ def run_gui(open_path=None, open_editor=False):
             self.on_saved(path)
             self.destroy()
 
+    class RegionPicker(tk.Toplevel):
+        """모니터 전체를 찍은 그림 위에서 CCTV 화면 영역을 끌어서 정한다. 좌표는 찍은 그림(실제 픽셀) 기준."""
+
+        def __init__(self, master, shot, region, on_done):
+            super().__init__(master)
+            self.title("캡처할 화면 영역 정하기")
+            self.shot, self.on_done = shot, on_done
+            sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+            self.k = min((sw - 60) / shot.width, (sh - 170) / shot.height, 1.0)
+            dw, dh = max(1, int(shot.width * self.k)), max(1, int(shot.height * self.k))
+            self.geometry(f"+10+10")
+            bar = tk.Frame(self, bg="#071c4a"); bar.pack(fill="x")
+            tk.Label(bar, text="CCTV 화면이 보이는 부분을 마우스로 끌어서 네모로 정하세요. 정한 간격(기본 1분)마다 이 부분을 캡처해요.",
+                     font=FONT, fg="white", bg="#071c4a").pack(side="left", padx=10, pady=8)
+            tk.Button(bar, text="이 영역으로 저장", font=BOLD, bg="#1e63e9", fg="white", command=self.save).pack(side="right", padx=8, pady=6)
+            tk.Button(bar, text="취소", font=FONT, command=self.destroy).pack(side="right")
+            self.info = tk.Label(self, font=FONT, anchor="w"); self.info.pack(fill="x", padx=10, pady=4)
+            self.cv = tk.Canvas(self, width=dw, height=dh, highlightthickness=0, cursor="crosshair")
+            self.cv.pack(padx=8, pady=(0, 8))
+            self.photo = ImageTk.PhotoImage(shot.resize((dw, dh), Image.BILINEAR))
+            self.cv.create_image(0, 0, image=self.photo, anchor="nw")
+            self.rect = list(region) if region else None
+            self.start = None
+            self.cv.bind("<ButtonPress-1>", self.press)
+            self.cv.bind("<B1-Motion>", self.drag)
+            self.cv.bind("<ButtonRelease-1>", self.drag)
+            self.redraw()
+            self.transient(master); self.grab_set(); self.focus_force()
+
+        def to_img(self, e):
+            return (min(max(e.x / self.k, 0), self.shot.width), min(max(e.y / self.k, 0), self.shot.height))
+
+        def press(self, e):
+            self.start = self.to_img(e)
+
+        def drag(self, e):
+            if not self.start:
+                return
+            (ax, ay), (bx, by) = self.start, self.to_img(e)
+            self.rect = [int(min(ax, bx)), int(min(ay, by)), int(max(ax, bx)), int(max(ay, by))]
+            self.redraw()
+
+        def redraw(self):
+            self.cv.delete("r")
+            if not self.rect:
+                self.info.config(text="아직 정한 영역이 없어요"); return
+            x0, y0, x1, y1 = [v * self.k for v in self.rect]
+            self.cv.create_rectangle(x0, y0, x1, y1, outline=PINK, width=3, tags="r")
+            self.cv.create_rectangle(x0, y0, x1, y1, outline="white", width=1, dash=(4, 4), tags="r")
+            self.info.config(text=f"영역: {self.rect[2] - self.rect[0]} x {self.rect[3] - self.rect[1]} 픽셀 "
+                                  f"(왼쪽 위 {self.rect[0]}, {self.rect[1]})")
+
+        def save(self):
+            r = self.rect
+            if not r or r[2] - r[0] < 40 or r[3] - r[1] < 40:
+                messagebox.showwarning(APP_NAME, "영역이 너무 작아요. CCTV 화면 전체를 끌어서 정해 주세요.", parent=self); return
+            self.on_done(r, [self.shot.width, self.shot.height])
+            self.destroy()
+
     class App(tk.Tk):
         def __init__(self):
             super().__init__()
@@ -565,6 +684,19 @@ def run_gui(open_path=None, open_editor=False):
             self.watch_lbl = tk.Label(row, font=FONT, bg="#e8eefb", anchor="w")
             self.watch_lbl.pack(side="left", fill="x", expand=True, padx=8)
             self.watcher = None
+            # 셋째 줄: 화면 캡처 (정해 둔 화면 영역을 몇 분마다 찍어 감시 폴더에 넣는다)
+            row3 = tk.Frame(self, bg="#eef7ee"); row3.pack(fill="x")
+            tk.Label(row3, text="화면 캡처", font=BOLD, bg="#eef7ee").pack(side="left", padx=(14, 6), pady=6)
+            self.cap_btn = tk.Button(row3, text="캡처 시작", font=BOLD, width=9, command=self.toggle_capture)
+            self.cap_btn.pack(side="left", padx=4)
+            tk.Button(row3, text="영역 정하기", font=FONT, command=self.pick_region).pack(side="left", padx=4)
+            self.cap_min = tk.StringVar(value=str(self.settings.get("cap_minutes") or 1))
+            sp = tk.Spinbox(row3, from_=1, to=60, width=3, textvariable=self.cap_min, font=FONT, command=self.cap_minutes_changed)
+            sp.pack(side="left", padx=(8, 2)); sp.bind("<FocusOut>", lambda e: self.cap_minutes_changed())
+            tk.Label(row3, text="분마다", font=FONT, bg="#eef7ee").pack(side="left")
+            self.cap_lbl = tk.Label(row3, font=FONT, bg="#eef7ee", anchor="w")
+            self.cap_lbl.pack(side="left", fill="x", expand=True, padx=8)
+            self.cap_job, self.cap_count, self.cap_last = None, 0, ""
             body = tk.Frame(self); body.pack(fill="both", expand=True)
             self.canvas = tk.Canvas(body, bg="#1b2333", highlightthickness=0)
             self.canvas.pack(side="left", fill="both", expand=True)
@@ -585,6 +717,134 @@ def run_gui(open_path=None, open_editor=False):
             threading.Thread(target=self._warm, daemon=True).start()
             if self.settings.get("watch_on") and os.path.isdir(self.settings.get("watch_dir") or ""):
                 self.after(500, self.start_watch)   # 지난번에 켜 두었으면 다시 켠다
+            self.update_cap_label()
+            if self.settings.get("cap_on") and self.settings.get("cap_region") and os.path.isdir(self.settings.get("watch_dir") or ""):
+                self.after(1500, self.start_capture)
+
+        # ---- 화면 캡처
+        def cap_minutes(self):
+            try:
+                return max(1, min(60, int(float(self.cap_min.get()))))
+            except ValueError:
+                return 1
+
+        def cap_minutes_changed(self):
+            m = self.cap_minutes()
+            if m != self.settings.get("cap_minutes"):
+                self.settings["cap_minutes"] = m; save_settings(self.settings)
+                if self.cap_job:   # 간격을 바로 반영
+                    self.after_cancel(self.cap_job); self.cap_job = self.after(m * 60000, self.capture_tick)
+            self.update_cap_label()
+
+        def update_cap_label(self):
+            r = self.settings.get("cap_region")
+            if not r:
+                txt = "[영역 정하기]로 CCTV 화면이 보이는 부분을 정하면, 그 부분을 찍어 감시 폴더에 넣고 분석해요."
+            elif self.cap_job:
+                txt = f"캡처 중: {self.cap_minutes()}분마다 · {self.cap_count}장" + (f" · 마지막 {self.cap_last}" if self.cap_last else "") + \
+                      f" · 저장: 감시 폴더\\{CAPTURE_DIR}"
+            else:
+                txt = f"꺼짐 · 영역 {r[2] - r[0]}x{r[3] - r[1]} · CCTV 화면이 다른 창에 가리지 않게 켜 두세요"
+            self.cap_lbl.config(text=txt, fg="#0b5d1e" if self.cap_job else "#334155")
+            self.cap_btn.config(text="캡처 멈춤" if self.cap_job else "캡처 시작")
+
+        def pick_region(self):
+            """이 창을 잠깐 내리고 모니터 전체를 찍은 뒤, 그 그림 위에서 영역을 끌어서 정한다."""
+            self.withdraw()
+
+            def shoot():
+                try:
+                    shot = grab_screen()
+                except Exception as e:
+                    self.deiconify(); messagebox.showerror(APP_NAME, f"화면을 찍지 못했어요: {e}"); return
+                self.deiconify()
+                RegionPicker(self, shot, self.settings.get("cap_region"), self.region_saved)
+            self.after(500, shoot)
+
+        def region_saved(self, region, screen):
+            self.settings["cap_region"] = region; self.settings["cap_screen"] = screen; save_settings(self.settings)
+            self.update_cap_label()
+            if not self.cap_job and messagebox.askyesno(APP_NAME, f"이 영역을 {self.cap_minutes()}분마다 캡처해서 분석할까요?"):
+                self.start_capture()
+
+        def toggle_capture(self):
+            if self.cap_job:
+                self.stop_capture()
+                self.settings["cap_on"] = False; save_settings(self.settings)
+                self.update_cap_label()
+            elif not self.settings.get("cap_region"):
+                self.pick_region()
+            else:
+                self.start_capture()
+
+        def start_capture(self):
+            """캡처는 감시 폴더에 넣고 폴더 감시가 분석하므로, 감시 폴더가 없으면 먼저 고르고 감시도 켠다."""
+            if not os.path.isdir(self.settings.get("watch_dir") or ""):
+                messagebox.showinfo(APP_NAME, "캡처한 사진을 넣을 감시 폴더를 먼저 골라 주세요.")
+                self.pick_watch_dir()
+                if not os.path.isdir(self.settings.get("watch_dir") or ""):
+                    return
+            if not self.watcher:
+                self.start_watch()
+            self.stop_capture()
+            self.settings["cap_on"] = True; save_settings(self.settings)
+            self.cap_job = self.after(200, self.capture_tick)   # 시작하자마자 한 장
+            self.update_cap_label()
+
+        def stop_capture(self):
+            if self.cap_job:
+                self.after_cancel(self.cap_job); self.cap_job = None
+
+        def covers_region(self):
+            """이 창이 캡처 영역을 가리고 있는지 (찍을 때 잠깐 투명하게/내려서 뒤의 CCTV 화면을 찍는다)"""
+            if self.state() in ("iconic", "withdrawn"):
+                return False
+            r = self.settings["cap_region"]; cs = self.settings.get("cap_screen")
+            # 영역 좌표는 실제 픽셀이라 Windows 배율(125% 등)이 있으면 창 좌표와 다르다: 비율로 맞춘다
+            k = (cs[0] / max(1, self.winfo_screenwidth())) if cs else 1.0
+            k = 1.0 if k < 1.0 else k
+            x0, y0 = self.winfo_rootx() * k, self.winfo_rooty() * k
+            x1, y1 = x0 + self.winfo_width() * k, y0 + self.winfo_height() * k
+            return x0 < r[2] and r[0] < x1 and y0 < r[3] and r[1] < y1
+
+        def capture_tick(self):
+            self.cap_job = self.after(self.cap_minutes() * 60000, self.capture_tick)
+            hide = False
+            try:
+                hide = self.covers_region()
+            except Exception:
+                hide = True
+            if hide:
+                if sys.platform == "win32":
+                    self.attributes("-alpha", 0.0)
+                else:
+                    self.withdraw()
+                self.update_idletasks()
+                self.after(300, lambda: self.capture_now(hide))
+            else:
+                self.capture_now(False)
+
+        def capture_now(self, hidden):
+            import datetime
+            try:
+                img = capture_region(self.settings["cap_region"])
+            except Exception as e:
+                img, err = None, e
+            if hidden:
+                if sys.platform == "win32":
+                    self.attributes("-alpha", 1.0)
+                else:
+                    self.deiconify()
+            try:
+                if img is None:
+                    raise err
+                path = save_capture(self.settings["watch_dir"], img)
+                self.cap_count += 1
+                self.cap_last = datetime.datetime.now().strftime("%H:%M:%S")
+                self.status.config(text=f"[화면 캡처] {os.path.basename(path)} 저장 → 폴더 감시가 분석해요")
+            except Exception as e:
+                self.status.config(text=f"[화면 캡처] 못 찍었어요: {e}")
+            self.update_cap_label()
 
         # ---- 폴더 감시
         def update_watch_label(self):
@@ -614,6 +874,8 @@ def run_gui(open_path=None, open_editor=False):
             if self.watcher:
                 self.stop_watch()
                 self.settings["watch_on"] = False; save_settings(self.settings)
+                if self.cap_job:   # 분석할 감시가 꺼지면 캡처도 멈춘다
+                    self.stop_capture(); self.settings["cap_on"] = False; save_settings(self.settings); self.update_cap_label()
             elif not os.path.isdir(self.settings.get("watch_dir") or ""):
                 self.pick_watch_dir(); return
             else:
@@ -789,6 +1051,8 @@ def run_gui(open_path=None, open_editor=False):
                 self.result_img.convert("RGB").save(path, quality=92)
 
     app = App()
+    if open_region:
+        app.after(1500, app.pick_region)
     if open_path:
         app.after(300, lambda: app.open_photo(open_path))
     if open_editor and open_path:
@@ -807,12 +1071,16 @@ def main():
     ap.add_argument("--editor", action="store_true", help="(화면 확인용) 시작하면서 칸 맞추기 창 열기")
     ap.add_argument("--selftest", nargs=2, metavar=("사진", "결과.json"))
     ap.add_argument("--watchtest", nargs=3, metavar=("감시폴더", "사진", "결과.json"))
+    ap.add_argument("--capturetest", nargs=2, metavar=("폴더", "결과.json"))
+    ap.add_argument("--region", action="store_true", help="(화면 확인용) 시작하면서 캡처 영역 정하기 창 열기")
     a = ap.parse_args()
+    if a.capturetest:
+        capturetest(*a.capturetest); return
     if a.selftest:
         selftest(*a.selftest); return
     if a.watchtest:
         watchtest(*a.watchtest); return
-    run_gui(a.open, a.editor)
+    run_gui(a.open, a.editor, a.region)
 
 
 if __name__ == "__main__":

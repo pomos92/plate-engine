@@ -70,6 +70,17 @@ jobs:
           print(r.get("csv"))
           assert r["ok"] and r["result_image"], r
           PY
+      - name: Smoke test (screen capture)
+        timeout-minutes: 5
+        run: |
+          "./kr/CCTV주차분석/PlateCCTV/PlateCCTV.exe" --capturetest "smoke/캡처 폴더" smoke/capture_result.json &
+          wait $!
+          python - <<'PY'
+          import json
+          r = json.load(open("smoke/capture_result.json", encoding="utf-8"))
+          print(r)
+          assert "error" not in r and r["saved"].startswith("화면캡처"), r
+          PY
       - name: Screenshots (main window, stall editor)
         shell: pwsh
         run: |
@@ -88,6 +99,10 @@ jobs:
           $p = Start-Process -FilePath dist/PlateCCTV/PlateCCTV.exe -ArgumentList "--open","smoke/lot.png","--editor" -PassThru
           Start-Sleep -Seconds 30
           Shot "screenshot_editor.png"
+          Stop-Process -Id $p.Id -Force
+          $p = Start-Process -FilePath dist/PlateCCTV/PlateCCTV.exe -ArgumentList "--region" -PassThru
+          Start-Sleep -Seconds 30
+          Shot "screenshot_region.png"
           Stop-Process -Id $p.Id -Force
       - name: Zip
         run: |
@@ -113,7 +128,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="pc-cctv-${{ github.run_number }}"
-          gh release create "$TAG" PlateCCTV-win64.zip screenshot_main.png screenshot_editor.png smoke/result.json \
+          gh release create "$TAG" PlateCCTV-win64.zip screenshot_main.png screenshot_editor.png screenshot_region.png smoke/result.json \
             --repo "${{ github.repository }}" --target "${{ github.sha }}" --prerelease \
             --title "PC CCTV 주차 분석 #${{ github.run_number }} (${GITHUB_REF_NAME})" \
             --notes "Windows용. 압축을 풀고 CCTV주차분석\\PlateCCTV\\PlateCCTV.exe 실행. 사용법은 CCTV주차분석_사용법.txt. 커밋 ${{ github.sha }}"
