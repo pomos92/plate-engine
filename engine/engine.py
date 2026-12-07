@@ -93,6 +93,23 @@ class VehicleEngine:
             return None
         return best
 
+    SMALL_CAR_W = 420   # 차 상자가 이보다 좁으면 번호판 글자가 10px 안팎이라 확대해서도 읽어 본다
+
+    def read_plate_any_size(self, bgr, box):
+        """작게 찍힌 차(CCTV·블랙박스 저해상도)는 차 영역을 2배로 키워서도 읽고, 더 그럴듯한 쪽을 쓴다."""
+        plate = self.read_plate(bgr, box)
+        x0, y0, x1, y1 = box
+        if x1 - x0 >= self.SMALL_CAR_W or x1 <= x0 or y1 <= y0:
+            return plate
+        k = 2.0
+        big = cv2.resize(bgr[y0:y1, x0:x1], None, fx=k, fy=k, interpolation=cv2.INTER_CUBIC)
+        p2 = self.read_plate(big)
+        if p2 is None or (plate is not None and plate["score"] >= p2["score"]):
+            return plate
+        bx0, by0, bx1, by1 = p2["box"]
+        p2["box"] = (int(x0 + bx0 / k), int(y0 + by0 / k), int(x0 + bx1 / k), int(y0 + by1 / k))
+        return p2
+
     def _reread_commercial(self, plate):
         """노란 번호판은 영업용(택시·버스·화물)이라 가운데 한글이 바·사·아·자·배 중 하나다.
         그 글자들 안에서 다시 골라 읽는다 (예: '아'를 '0'으로 잘못 읽은 경우)."""
@@ -110,12 +127,17 @@ class VehicleEngine:
         vehicles = self.detector.detect(bgr)
         if not vehicles:  # 번호판만 크게 찍은 사진 등: 전체를 하나의 차량 영역으로
             vehicles = [{"label": None, "score": 0.0, "box": (0, 0, W, H)}]
-        results = []
+        items = []
         for v in vehicles:
             x0, y0, x1, y1 = [int(c) for c in v["box"]]
             x0, y0, x1, y1 = max(0, x0), max(0, y0), min(W, x1), min(H, y1)
+            items.append({"v": v, "box": (x0, y0, x1, y1), "plate": self.read_plate_any_size(bgr, (x0, y0, x1, y1))})
+        self._dedupe_plates(items)
+        results = []
+        for it in items:
+            v, plate = it["v"], it["plate"]
+            x0, y0, x1, y1 = it["box"]
             crop = bgr[y0:y1, x0:x1]
-            plate = self.read_plate(bgr, (x0, y0, x1, y1))
             plate_box_local = None
             if plate:
                 px0, py0, px1, py1 = plate["box"]
@@ -138,6 +160,21 @@ class VehicleEngine:
             for r, sid in zip(results, per_vehicle):
                 r["stall"] = sid
         return out
+
+    @staticmethod
+    def _dedupe_plates(items):
+        """겹친 차 상자 두 곳에서 같은 번호판을 읽은 경우, 앞에 있는 차(상자 아래 끝이 더 아래 = 카메라에 더 가까움)에만
+        남긴다. 겹친 부분에서는 앞차가 뒤차를 가리므로 거기 보이는 번호판은 앞차 것이다."""
+        def iou(a, b):
+            ix = max(0, min(a[2], b[2]) - max(a[0], b[0])); iy = max(0, min(a[3], b[3]) - max(a[1], b[1]))
+            inter = ix * iy
+            return inter / max(1e-6, (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter)
+
+        for i, a in enumerate(items):
+            for b in items[i + 1:]:
+                if a["plate"] and b["plate"] and iou(a["plate"]["box"], b["plate"]["box"]) > 0.4:
+                    loser = b if a["box"][3] >= b["box"][3] else a
+                    loser["plate"] = None
 
     @staticmethod
     def _compose(v, box, plate, plate_color, color, color_conf, color_top):

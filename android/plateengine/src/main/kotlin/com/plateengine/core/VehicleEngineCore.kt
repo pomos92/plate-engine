@@ -80,6 +80,21 @@ class VehicleEngineCore(private val ocr: PlateOcr) {
         return best
     }
 
+    /** 작게 찍힌 차는 차 영역을 2배로 키워서도 읽고 더 그럴듯한 쪽을 쓴다. Python read_plate_any_size 와 같음. */
+    private fun readPlateAnySize(bgr: Mat, box: Box): PlateHit? {
+        val plate = readPlate(bgr, box)
+        if (box.width >= SMALL_CAR_W || box.width <= 0 || box.height <= 0) return plate
+        val k = 2.0
+        val region = MatUtil.crop(bgr, box.x0, box.y0, box.x1, box.y1) ?: return plate
+        val big = Mat()
+        org.opencv.imgproc.Imgproc.resize(region, big, org.opencv.core.Size(), k, k, org.opencv.imgproc.Imgproc.INTER_CUBIC)
+        val p2 = readPlate(big, Box(0, 0, big.cols(), big.rows())) ?: return plate
+        if (plate != null && plate.score >= p2.score) return plate
+        val b = p2.box
+        val mapped = Box((box.x0 + b.x0 / k).toInt(), (box.y0 + b.y0 / k).toInt(), (box.x0 + b.x1 / k).toInt(), (box.y0 + b.y1 / k).toInt())
+        return PlateHit(p2.text, p2.conf, p2.parsed, mapped, p2.score, p2.crop, p2.two)
+    }
+
     private fun readPlate(bgr: Mat, region: Box): PlateHit? {
         val img = MatUtil.crop(bgr, region.x0, region.y0, region.x1, region.y1) ?: return null
         val ox = max(0, region.x0); val oy = max(0, region.y0)
@@ -129,10 +144,13 @@ class VehicleEngineCore(private val ocr: PlateOcr) {
         val H = bgr.rows(); val W = bgr.cols()
         val vs = detections.ifEmpty { listOf(Detection(null, 0f, Box(0, 0, W, H))) }
             .sortedByDescending { it.box.width.toLong() * it.box.height }
-        val out = vs.map { v ->
-            val box = Box(max(0, v.box.x0), max(0, v.box.y0), min(W, v.box.x1), min(H, v.box.y1))
+        val boxes = vs.map { v -> Box(max(0, v.box.x0), max(0, v.box.y0), min(W, v.box.x1), min(H, v.box.y1)) }
+        val plates = boxes.map { readPlateAnySize(bgr, it) }.toMutableList()
+        dedupePlates(boxes, plates)
+        val out = vs.mapIndexed { i, v ->
+            val box = boxes[i]
             val crop = MatUtil.crop(bgr, box.x0, box.y0, box.x1, box.y1) ?: Mat()
-            var plate = readPlate(bgr, box)
+            var plate = plates[i]
             val local = plate?.box?.offset(-box.x0, -box.y0)
             val color = VehicleColor.classify(crop, local, bgr)
             val plateColor = if (plate != null) VehicleColor.plateColor(plate.crop, bgr) else "unknown"
@@ -150,6 +168,24 @@ class VehicleEngineCore(private val ocr: PlateOcr) {
             res = res.copy(vehicles = res.vehicles.mapIndexed { i, v -> v.copy(stall = per[i]) }, stalls = st, stallCamera = stalls.camera)
         }
         return res
+    }
+
+    /**
+     * 겹친 차 상자 두 곳에서 같은 번호판을 읽은 경우, 앞에 있는 차(상자 아래 끝이 더 아래)에만 남긴다. Python 과 동일.
+     */
+    private fun dedupePlates(boxes: List<Box>, plates: MutableList<PlateHit?>) {
+        fun iou(a: Box, b: Box): Double {
+            val ix = max(0, min(a.x1, b.x1) - max(a.x0, b.x0)).toDouble(); val iy = max(0, min(a.y1, b.y1) - max(a.y0, b.y0)).toDouble()
+            val inter = ix * iy
+            val ua = (a.x1 - a.x0).toDouble() * (a.y1 - a.y0) + (b.x1 - b.x0).toDouble() * (b.y1 - b.y0) - inter
+            return inter / maxOf(1e-6, ua)
+        }
+        for (i in plates.indices) for (j in i + 1 until plates.size) {
+            val a = plates[i]; val b = plates[j]
+            if (a != null && b != null && iou(a.box, b.box) > 0.4) {
+                if (boxes[i].y1 >= boxes[j].y1) plates[j] = null else plates[i] = null
+            }
+        }
     }
 
     /**
@@ -185,6 +221,8 @@ class VehicleEngineCore(private val ocr: PlateOcr) {
     }
 
     companion object {
+        /** 차 상자가 이보다 좁으면 번호판 글자가 10px 안팎이라 확대해서도 읽어 본다 (Python SMALL_CAR_W) */
+        const val SMALL_CAR_W = 420
         /** (가로 확장 비율, 세로 확장 비율, 가로 이동 비율) */
         /** 글자 줄 후보 조각: (가로 배율, 세로=글자높이×배율, 위로 이동=글자높이×배율) — 1줄, 여유, 2줄(윗줄 포함) */
         val GROUP_VARIANTS = listOf(Triple(1.0, 1.9, 0.0), Triple(1.12, 2.4, 0.0), Triple(1.05, 3.3, 0.55))

@@ -45,7 +45,8 @@ def settings_path():
 
 
 def load_settings():
-    s = {"camera": None, "parking_lines": True, "last_dir": "", "watch_dir": "", "watch_on": False, "watch_existing": False}
+    s = {"camera": None, "parking_lines": True, "last_dir": "", "watch_dir": "", "watch_on": False, "watch_existing": False,
+         "watch_move": True}
     try:
         with open(settings_path(), encoding="utf-8") as f:
             s.update(json.load(f))
@@ -185,10 +186,10 @@ def analyze_and_draw(bgr, cfg, lines):
 # ---------------------------------------------------------------- 폴더 감시
 RESULT_DIR = "_분석결과"
 IMAGE_EXT = (".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff")
-CSV_HEAD = ["분석시각", "사진", "카메라", "빈칸", "주차", "칸별", "번호판", "결과그림"]
+CSV_HEAD = ["분석시각", "사진", "카메라", "빈칸", "주차", "칸별", "번호판", "결과그림", "옮긴위치"]
 
 
-def csv_row(res, rel, camera, img_rel):
+def csv_row(res, rel, camera, img_rel, moved_rel=""):
     import time
     st = (res.get("stalls") or {}).get("stalls")
     plates = [v["plate"]["number"] for v in res["vehicles"] if v.get("plate")]
@@ -196,7 +197,7 @@ def csv_row(res, rel, camera, img_rel):
             "" if st is None else sum(1 for x in st if not x["occupied"]),
             "" if st is None else sum(1 for x in st if x["occupied"]),
             "" if st is None else " ".join(f"{x['stall']}:{'주차' if x['occupied'] else '빈칸'}" for x in st),
-            " ".join(plates), img_rel]
+            " ".join(plates), img_rel, moved_rel]
 
 
 class FolderWatcher:
@@ -209,9 +210,11 @@ class FolderWatcher:
     on_result(path, res, img, cfg) / on_error(path, err): 분석이 끝날 때마다 (감시 스레드에서) 부른다.
     """
 
-    def __init__(self, folder, settings, on_result=None, on_error=None, interval=2.0, include_existing=False):
+    def __init__(self, folder, settings, on_result=None, on_error=None, interval=2.0, include_existing=False,
+                 move_done=False):
         self.folder = os.path.abspath(folder)
         self.include_existing = include_existing
+        self.move_done = move_done   # 분석한 사진을 _분석결과 의 같은 하위 폴더로 옮기고, 비게 된 폴더는 지운다
         self.settings, self.on_result, self.on_error = settings, on_result, on_error
         self.interval = interval
         self.stop_ev = threading.Event()
@@ -291,6 +294,10 @@ class FolderWatcher:
             os.makedirs(out_dir, exist_ok=True)
             img_path = os.path.join(out_dir, os.path.splitext(os.path.basename(rel))[0] + "_분석.jpg")
             img.convert("RGB").save(img_path, quality=90)
+            moved_rel, shown = "", path
+            if self.move_done:
+                dest = self.move_original(path, out_dir)
+                moved_rel, shown = os.path.relpath(dest, os.path.join(self.folder, RESULT_DIR)), dest
             log = os.path.join(self.folder, RESULT_DIR, "분석기록.csv")
             new = not os.path.exists(log)
             with open(log, "a", newline="", encoding="utf-8-sig") as f:
@@ -298,13 +305,33 @@ class FolderWatcher:
                 if new:
                     w.writerow(CSV_HEAD)
                 w.writerow(csv_row(res, rel, cfg["camera"] if cfg else "",
-                                   os.path.relpath(img_path, os.path.join(self.folder, RESULT_DIR))))
+                                   os.path.relpath(img_path, os.path.join(self.folder, RESULT_DIR)), moved_rel))
             self.count += 1
             if self.on_result:
-                self.on_result(path, res, img, cfg)
+                self.on_result(shown, res, img, cfg)
         except Exception as e:
             if self.on_error:
                 self.on_error(path, e)
+
+
+    def move_original(self, path, out_dir):
+        """원본 사진을 out_dir 로 옮긴다 (같은 이름이 있으면 _2, _3 ...). 그 뒤 비게 된 하위 폴더를 지운다.
+        감시 폴더 자체와, 파일이 남아 있는 폴더는 지우지 않는다."""
+        import shutil
+        base, ext = os.path.splitext(os.path.basename(path))
+        dest = os.path.join(out_dir, base + ext); n = 2
+        while os.path.exists(dest):
+            dest = os.path.join(out_dir, f"{base}_{n}{ext}"); n += 1
+        shutil.move(path, dest)
+        d = os.path.dirname(path)
+        root = os.path.normcase(self.folder)
+        while os.path.normcase(d).startswith(root + os.sep) and os.path.normcase(d) != root:
+            try:
+                os.rmdir(d)          # 비어 있을 때만 지워진다
+            except OSError:
+                break
+            d = os.path.dirname(d)
+        return dest
 
 
 def watchtest(folder, image, out_path):
@@ -531,6 +558,9 @@ def run_gui(open_path=None, open_editor=False):
             self.existing_var = tk.BooleanVar(value=self.settings.get("watch_existing", False))
             tk.Checkbutton(row, text="이미 있던 사진도 분석", variable=self.existing_var, font=FONT, bg="#e8eefb",
                            activebackground="#e8eefb", command=self.existing_changed).pack(side="left", padx=6)
+            self.move_var = tk.BooleanVar(value=self.settings.get("watch_move", True))
+            tk.Checkbutton(row, text="분석한 사진 옮기기", variable=self.move_var, font=FONT, bg="#e8eefb",
+                           activebackground="#e8eefb", command=self.existing_changed).pack(side="left", padx=6)
             self.watch_lbl = tk.Label(row, font=FONT, bg="#e8eefb", anchor="w")
             self.watch_lbl.pack(side="left", fill="x", expand=True, padx=8)
             self.watcher = None
@@ -593,6 +623,7 @@ def run_gui(open_path=None, open_editor=False):
             self.stop_watch()
             self.watcher = FolderWatcher(self.settings["watch_dir"], self.watch_settings,
                                          include_existing=bool(self.settings.get("watch_existing")),
+                                         move_done=bool(self.settings.get("watch_move", True)),
                                          on_result=lambda p, res, img, cfg: self.after(0, lambda: self.watch_result(p, res, img, cfg)),
                                          on_error=lambda p, e: self.after(0, lambda: self.status.config(text=f"감시: {os.path.basename(p)} 분석 못 함 ({e})")))
             self.watcher.start()
@@ -612,7 +643,8 @@ def run_gui(open_path=None, open_editor=False):
             return cfg, lines
 
         def existing_changed(self):
-            self.settings["watch_existing"] = bool(self.existing_var.get()); save_settings(self.settings)
+            self.settings["watch_existing"] = bool(self.existing_var.get())
+            self.settings["watch_move"] = bool(self.move_var.get()); save_settings(self.settings)
             if self.watcher:   # 바로 반영: 감시를 다시 시작
                 self.start_watch()
 
