@@ -49,7 +49,7 @@ def settings_path():
 
 
 def load_settings():
-    s = {"camera": None, "parking_lines": True, "last_dir": "", "watch_dir": "", "watch_on": False, "watch_existing": False,
+    s = {"camera": None, "road_lines": False, "last_dir": "", "watch_dir": "", "watch_on": False, "watch_existing": False,
          "watch_move": True, "cap_region": None, "cap_screen": None, "cap_minutes": 1, "cap_on": False}
     try:
         with open(settings_path(), encoding="utf-8") as f:
@@ -701,7 +701,7 @@ def run_gui(open_path=None, open_editor=False, open_region=False):
             tk.Button(top, text="칸 고치기", font=FONT, command=self.edit_camera).pack(side="left", padx=4)
             tk.Button(top, text="새 카메라 등록", font=FONT, command=self.new_camera).pack(side="left", padx=4)
             tk.Button(top, text="카메라 지우기", font=FONT, command=self.delete_camera).pack(side="left", padx=4)
-            self.lines_var = tk.BooleanVar(value=self.settings.get("parking_lines", True))
+            self.lines_var = tk.BooleanVar(value=self.settings.get("road_lines", False))
             # 둘째 줄: 폴더 감시
             row = tk.Frame(self, bg="#e8eefb"); row.pack(fill="x")
             tk.Label(row, text="폴더 감시", font=BOLD, bg="#e8eefb").pack(side="left", padx=(14, 6), pady=6)
@@ -735,7 +735,7 @@ def run_gui(open_path=None, open_editor=False, open_region=False):
             self.canvas.pack(side="left", fill="both", expand=True)
             self.canvas.bind("<Configure>", lambda e: self.show())
             side = tk.Frame(body, width=340); side.pack(side="right", fill="y"); side.pack_propagate(False)
-            tk.Checkbutton(side, text="흰 주차라인 구역도 보기", variable=self.lines_var, font=FONT, anchor="w",
+            tk.Checkbutton(side, text="흰 라인 구역 (도로를 내려다보는 카메라)", variable=self.lines_var, font=FONT, anchor="w",
                            command=self.reanalyze).pack(fill="x", padx=8, pady=(10, 0))
             tk.Label(side, text="분석 결과", font=BOLD, anchor="w").pack(fill="x", padx=12, pady=(8, 4))
             # 작은 화면(1024px)에서도 잘리지 않도록 위 줄이 아니라 결과 칸 아래에 둔다
@@ -1057,7 +1057,7 @@ def run_gui(open_path=None, open_editor=False, open_region=False):
             self.reanalyze()
 
         def reanalyze(self):
-            self.settings["parking_lines"] = bool(self.lines_var.get()); save_settings(self.settings)
+            self.settings["road_lines"] = bool(self.lines_var.get()); save_settings(self.settings)
             self.snapshot = (self.active_camera()[1], bool(self.lines_var.get()))   # 폴더 감시도 이 선택을 쓴다
             if self.cur_bgr is None:
                 return

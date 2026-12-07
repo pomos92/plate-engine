@@ -49,9 +49,16 @@ def draw(bgr, result, path):
             d.line([(x0, y0), (x1, y1)], fill=(255, 40, 200), width=max(3, img.width // 200))
     for v in result["vehicles"]:
         d.rectangle(v["box"], outline=(0, 200, 255), width=3)
-        lines = []
         if v["plate"]:
             d.rectangle(v["plate"]["box"], outline=(255, 40, 40), width=3)
+    # 글씨: 큰(가까운) 차부터 자리를 잡고, 이미 쓴 글씨와 겹치면 아래로 비켜 쓴다 (멀리 붙어 있는 차들 글씨가 서로 덮지 않게)
+    placed = []
+    def hits(r):
+        return any(r[0] < q[2] and q[0] < r[2] and r[1] < q[3] and q[1] < r[3] for q in placed)
+    lh = font.size + 4
+    for v in sorted(result["vehicles"], key=lambda v: -(v["box"][2] - v["box"][0]) * (v["box"][3] - v["box"][1])):
+        lines = []
+        if v["plate"]:
             lines.append(f'{v["plate"]["number"]} ({v["plate"]["confidence"]:.2f})')
         vt = v["vehicle_type"]
         lines.append(f'{vt["category"] or "?"}{" · 전기차" if vt["electric"] else ""} · {v["color"]["name"] or "?"}')
@@ -60,11 +67,21 @@ def draw(bgr, result, path):
         pz = v.get("parking_zone")
         if pz:
             lines.append(pz["zone"] + (" (라인 근처)" if pz["near_line"] else ""))
-        x, y = v["box"][0], max(0, v["box"][1] - len(lines) * (font.size + 4) - 4)
+        tw = max(d.textbbox((0, 0), t, font=font)[2] for t in lines) + 2
+        th = len(lines) * lh
+        x = min(max(0, v["box"][0]), max(0, img.width - tw))
+        y = max(0, v["box"][1] - th - 4)
+        for _ in range(40):
+            if not hits((x, y, x + tw, y + th)):
+                break
+            y += lh // 2
+        if y + th > img.height:
+            y = max(0, img.height - th)
+        placed.append((x, y, x + tw, y + th))
         for i, t in enumerate(lines):
-            bb = d.textbbox((x, y + i * (font.size + 4)), t, font=font)
+            bb = d.textbbox((x, y + i * lh), t, font=font)
             d.rectangle(bb, fill=(0, 0, 0))
-            d.text((x, y + i * (font.size + 4)), t, font=font, fill=(255, 255, 0))
+            d.text((x, y + i * lh), t, font=font, fill=(255, 255, 0))
     img.save(path)
 
 
