@@ -210,14 +210,18 @@ private fun PlateCard(v: VehicleUi?, onEdit: () -> Unit) {
             )
             Spacer(Modifier.width(10.dp))
             Text(
-                if (found) "차량번호 인식 완료" else "번호판을 찾지 못했어요",
+                if (!found) "번호판을 찾지 못했어요" else if (v!!.platePartial) "뒷자리 번호만 인식" else "차량번호 인식 완료",
                 fontFamily = Pretendard, fontWeight = FontWeight.ExtraBold, fontSize = 24.sp, color = AppColors.TextMain,
             )
         }
         Spacer(Modifier.height(16.dp))
         if (found) {
             PlateView(v!!.plateNumber!!, v.plateKind)
-            if (!v.plateValid) {
+            if (v.platePartial) {
+                Spacer(Modifier.height(10.dp))
+                Text("뒷자리 4자리만 확실하게 읽었어요 (XX = 앞 숫자, O = 한글 자리는 모름)", fontFamily = Pretendard,
+                    fontSize = 14.sp, color = AppColors.Warn, textAlign = TextAlign.Center)
+            } else if (!v.plateValid) {
                 Spacer(Modifier.height(10.dp))
                 Text("번호 형식이 맞지 않아요. 번호판이 잘 보이게 다시 찍어 주세요.", fontFamily = Pretendard,
                     fontSize = 14.sp, color = AppColors.Warn, textAlign = TextAlign.Center)

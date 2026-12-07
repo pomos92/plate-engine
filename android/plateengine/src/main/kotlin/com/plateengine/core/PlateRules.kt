@@ -44,4 +44,17 @@ object PlateRules {
         }
         return Parsed(t, region, cls, usage)
     }
+
+    /** 뒷자리 4자리만 확실할 때 쓰는 표기: 앞 숫자(XX)와 한글(O)은 모름. 예: XXO1234 (Python PARTIAL_PREFIX) */
+    const val PARTIAL_PREFIX = "XXO"
+
+    /** 규칙에 안 맞는 읽기에서 뒷자리 숫자 4자리를 꺼낸다. 앞이 번호판 한글이거나 전체 길이가 7~8자일 때만 (Python tail4). */
+    fun tail4(text: String): String? {
+        val t = text.replace(" ", "")
+        if (t.length < 5) return null
+        val tail = t.substring(t.length - 4)
+        if (!tail.all { it in '0'..'9' }) return null
+        val before = t[t.length - 5]
+        return if (PLATE_HANGUL.indexOf(before) >= 0 || t.length == 7 || t.length == 8) tail else null
+    }
 }

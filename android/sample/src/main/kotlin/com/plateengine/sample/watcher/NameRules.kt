@@ -15,9 +15,10 @@ object NameRules {
     fun isImage(name: String, mime: String) =
         !name.startsWith(".") && (ext(name) in IMAGE_EXTS || (mime.startsWith("image/") && ext(name).isNotEmpty()))
 
-    /** 가장 크게 찍힌 차(결과는 면적순)부터 형식이 맞는 번호판. */
+    /** 가장 크게 찍힌 차(결과는 면적순)부터 형식이 맞는 번호판. 없으면 뒷자리 4자리만 읽은 것 ("XXO1234"). */
     fun pickPlate(r: AnalyzeResult): String? =
         r.vehicles.firstNotNullOfOrNull { v -> v.plate?.takeIf { it.validFormat }?.number?.replace(" ", "") }
+            ?: r.vehicles.firstNotNullOfOrNull { v -> v.plate?.takeIf { it.partial }?.number }
 
     fun stamp(time: Long): String = SimpleDateFormat("yyyyMMddHHmmss", Locale.KOREA).format(Date(time))
 

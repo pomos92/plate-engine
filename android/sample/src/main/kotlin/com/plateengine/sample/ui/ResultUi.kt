@@ -27,6 +27,7 @@ data class VehicleUi(
     val parkingZone: String? = null,     // CCTV 주차라인 모드: 차로 / 좌측 주차구역 / 우측 갓길(주차) / 인도/기타
     val nearLine: Boolean = false,       // 라인에 가까워 판정이 애매함
     val stall: Int? = null,              // 카메라별 주차칸: 서 있는 칸 번호 (칸 밖이면 null)
+    val platePartial: Boolean = false,   // 뒷자리 4자리만 확실 ("XXO1234")
 )
 
 enum class PlateKind { WHITE, EV, YELLOW, GREEN }
@@ -65,6 +66,7 @@ private fun VehicleResult.toUi() = VehicleUi(
     parkingZone = parkingZone?.zone,
     nearLine = parkingZone?.nearLine == true,
     stall = stall,
+    platePartial = plate?.partial == true,
 )
 
 /** 번호를 읽은 차를 앞에, 그중 형식이 맞고 신뢰도 높은 순으로. */
@@ -72,6 +74,7 @@ fun AnalyzeResult.toUi(image: Bitmap, elapsedMs: Long, now: Date = Date(), parki
     val list = vehicles.map { it.toUi() }.sortedWith(
         compareByDescending<VehicleUi> { it.plateNumber != null }
             .thenByDescending { it.plateValid }
+            .thenByDescending { it.platePartial }
             .thenByDescending { it.confidence ?: 0.0 }
             .thenByDescending { it.vehicleBox.width.toLong() * it.vehicleBox.height }  // 번호를 못 읽었으면 크게 찍힌 차부터
     )
@@ -93,7 +96,7 @@ fun VehicleUi.categoryLabel(): String = when (category) {
 fun VehicleUi.corrected(number: String): VehicleUi {
     val p = com.plateengine.core.PlateRules.parse(number)
     val cat = when (p?.categoryByNumber) { null -> category; "화물" -> "트럭"; else -> p.categoryByNumber }
-    return copy(plateNumber = p?.number ?: number.replace(" ", ""), plateValid = p != null,
+    return copy(plateNumber = p?.number ?: number.replace(" ", ""), plateValid = p != null, platePartial = false,
         category = cat, usage = p?.usage ?: usage, confidence = 1.0, userCorrected = true)
 }
 

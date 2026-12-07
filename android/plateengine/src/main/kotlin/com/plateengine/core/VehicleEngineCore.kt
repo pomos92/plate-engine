@@ -19,6 +19,8 @@ data class PlateInfo(
     val region: String?,
     /** 자가용 / 영업용 / 렌터카 (형식이 맞을 때만) */
     val usage: String?,
+    /** true: 전체 번호는 못 읽고 뒷자리 4자리만 확실 — number 가 "XXO1234" 꼴 */
+    val partial: Boolean = false,
 )
 
 data class VehicleType(
@@ -62,10 +64,14 @@ data class AnalyzeResult(
 class VehicleEngineCore(private val ocr: PlateOcr) {
 
     private class PlateHit(val text: String, val conf: Double, val parsed: PlateRules.Parsed?, val box: Box,
-                           val score: Double, val crop: Mat, val two: Boolean? = null)
+                           val score: Double, val crop: Mat, val two: Boolean? = null, val partial: Boolean = false)
+
+    /** 뒷자리 4자리 후보 (전체가 규칙에 안 맞는 읽기에서) */
+    private class Tail(val tail: String, val conf: Double, val box: Box, val crop: Mat, val two: Boolean?)
 
     /** 조각 하나를 읽어 지금까지 최고 결과와 비교. 애매한 비율은 1줄/2줄 둘 다 읽어 본다. */
-    private fun tryCrop(crop: Mat, box: Box, best0: PlateHit?, modes0: List<Boolean?>? = null): PlateHit? {
+    private fun tryCrop(crop: Mat, box: Box, best0: PlateHit?, modes0: List<Boolean?>? = null,
+                        partials: MutableList<Tail>? = null): PlateHit? {
         var best = best0
         if (crop.cols() < 10 || crop.rows() < 5) return best
         val ar = crop.cols().toDouble() / max(crop.rows(), 1)
@@ -75,6 +81,9 @@ class VehicleEngineCore(private val ocr: PlateOcr) {
             val parsed = PlateRules.parse(r.text)
             // 형식이 맞으면 가산점, 글자가 잘려 짧아진 결과보다 온전한 결과를 우선
             val score = r.confidence + if (parsed != null) 1.0 + 0.03 * r.text.length else 0.0
+            if (partials != null && parsed == null) {
+                PlateRules.tail4(r.text)?.let { partials.add(Tail(it, r.confidence, box, crop, two)) }
+            }
             if (best == null || score > best.score) best = PlateHit(r.text, r.confidence, parsed, box, score, crop, two)
         }
         return best
@@ -83,7 +92,8 @@ class VehicleEngineCore(private val ocr: PlateOcr) {
     /** 작게 찍힌 차는 차 영역을 2배로 키워서도 읽고 더 그럴듯한 쪽을 쓴다. Python read_plate_any_size 와 같음. */
     private fun readPlateAnySize(bgr: Mat, box: Box): PlateHit? {
         val plate = readPlate(bgr, box)
-        if (box.width >= SMALL_CAR_W || box.width <= 0 || box.height <= 0) return plate
+        val smallPlate = plate != null && plate.box.width < SMALL_PLATE_W
+        if ((box.width >= SMALL_CAR_W && !smallPlate) || box.width <= 0 || box.height <= 0) return plate
         val k = 2.0
         val region = MatUtil.crop(bgr, box.x0, box.y0, box.x1, box.y1) ?: return plate
         val big = Mat()
@@ -92,7 +102,7 @@ class VehicleEngineCore(private val ocr: PlateOcr) {
         if (plate != null && plate.score >= p2.score) return plate
         val b = p2.box
         val mapped = Box((box.x0 + b.x0 / k).toInt(), (box.y0 + b.y0 / k).toInt(), (box.x0 + b.x1 / k).toInt(), (box.y0 + b.y1 / k).toInt())
-        return PlateHit(p2.text, p2.conf, p2.parsed, mapped, p2.score, p2.crop, p2.two)
+        return PlateHit(p2.text, p2.conf, p2.parsed, mapped, p2.score, p2.crop, p2.two, p2.partial)
     }
 
     private fun readPlate(bgr: Mat, region: Box): PlateHit? {
@@ -100,6 +110,7 @@ class VehicleEngineCore(private val ocr: PlateOcr) {
         val ox = max(0, region.x0); val oy = max(0, region.y0)
         val ih = img.rows(); val iw = img.cols()
         var best: PlateHit? = null
+        val partials = mutableListOf<Tail>()
         // (1) 글자 모양으로 찾은 후보: 기울기를 바로잡아 똑바로 편 조각을 읽는다
         for (c in CharGroups.candidates(img)) {
             val cx = (c.box.x0 + c.box.x1) / 2.0; val cy = (c.box.y0 + c.box.y1) / 2.0
@@ -111,7 +122,7 @@ class VehicleEngineCore(private val ocr: PlateOcr) {
                 val (wmul, hmul, up) = v
                 val ccx = cx - up * c.charH * sin(rad); val ccy = cy - up * c.charH * cos(rad)
                 val modes: List<Boolean?> = if (i == GROUP_VARIANTS.lastIndex) listOf(false, true) else listOf(false)
-                best = tryCrop(CharGroups.rectCrop(img, ccx, ccy, span * wmul, c.charH * hmul, c.angle), box, best, modes)
+                best = tryCrop(CharGroups.rectCrop(img, ccx, ccy, span * wmul, c.charH * hmul, c.angle), box, best, modes, partials)
             }
         }
         // (2) 경계·색으로 찾은 후보: 상자 오차를 감안해 크기/위치를 조금씩 바꿔 읽고, 기울어져 있으면 바로잡아서도 읽는다
@@ -126,17 +137,33 @@ class VehicleEngineCore(private val ocr: PlateOcr) {
                 if (x1 - x0 < 10 || y1 - y0 < 5) continue
                 val crop = MatUtil.crop(img, x0, y0, x1, y1) ?: continue
                 val box = Box(x0 + ox, y0 + oy, x1 + ox, y1 + oy)
-                best = tryCrop(crop, box, best)
+                best = tryCrop(crop, box, best, partials = partials)
                 if (k < 2) {
                     val d = CharGroups.deskew(crop)
-                    if (d != null) best = tryCrop(d, box, best)
+                    if (d != null) best = tryCrop(d, box, best, partials = partials)
                 }
             }
         }
         // 형식도 안 맞고 글자 수도 적으면 번호판을 못 찾은 것으로 본다 (가려진/흐린 번호판 등)
         val b = best
-        if (b != null && b.parsed == null) return null   // 번호판 규칙에 안 맞으면 번호를 내지 않는다 (Python 과 같음)
+        // 번호판 규칙에 안 맞으면 전체 번호는 내지 않고, 뒷자리 4자리가 확실할 때만 "XXO1234" 로 낸다 (Python 과 같음)
+        if (b != null && b.parsed == null) return partial(partials)
         return b
+    }
+
+    /** 여러 조각에서 읽힌 뒷자리 4자리를 신뢰도 합으로 투표. 고른 뒷자리의 평균 신뢰도가 PARTIAL_MIN_CONF 이상일 때만. Python _partial 과 같음. */
+    private fun partial(partials: List<Tail>): PlateHit? {
+        if (partials.isEmpty()) return null
+        val votes = LinkedHashMap<String, Double>()
+        for (p in partials) votes[p.tail] = (votes[p.tail] ?: 0.0) + p.conf
+        var tail = ""; var bestV = Double.NEGATIVE_INFINITY
+        for ((t, v) in votes) if (v > bestV) { bestV = v; tail = t }   // 동점이면 먼저 나온 것 (Python max 와 같음)
+        val mine = partials.filter { it.tail == tail }
+        val conf = mine.sumOf { it.conf } / mine.size
+        if (conf < PARTIAL_MIN_CONF) return null
+        var top = mine[0]
+        for (m in mine) if (m.conf > top.conf) top = m
+        return PlateHit(PlateRules.PARTIAL_PREFIX + tail, conf, null, top.box, conf, top.crop, top.two, true)
     }
 
     /** parking=true: CCTV 사진용. 바닥의 흰 주차라인으로 구역을 나누고 차량마다 구역을 붙인다. */
@@ -222,7 +249,7 @@ class VehicleEngineCore(private val ocr: PlateOcr) {
             box, v.label, v.score,
             plate?.let {
                 PlateInfo(it.text, it.parsed != null, Math.round(it.conf * 1000) / 1000.0, it.box,
-                    PLATE_COLOR_KO[plateColor] ?: "알 수 없음", parsed?.region, parsed?.usage)
+                    PLATE_COLOR_KO[plateColor] ?: "알 수 없음", parsed?.region, parsed?.usage, it.partial)
             },
             VehicleType(category, source, plateColor == "ev", compact),
             color,
@@ -232,6 +259,10 @@ class VehicleEngineCore(private val ocr: PlateOcr) {
     companion object {
         /** 차 상자가 이보다 좁으면 번호판 글자가 10px 안팎이라 확대해서도 읽어 본다 (Python SMALL_CAR_W) */
         const val SMALL_CAR_W = 420
+        /** 찾은 번호판이 이보다 좁아도 확대해서 다시 읽는다 (Python SMALL_PLATE_W) */
+        const val SMALL_PLATE_W = 110
+        /** 뒷자리 4자리만 낼 때 필요한 평균 신뢰도 (Python PARTIAL_MIN_CONF) */
+        const val PARTIAL_MIN_CONF = 0.7
         /** (가로 확장 비율, 세로 확장 비율, 가로 이동 비율) */
         /** 글자 줄 후보 조각: (가로 배율, 세로=글자높이×배율, 위로 이동=글자높이×배율) — 1줄, 여유, 2줄(윗줄 포함) */
         val GROUP_VARIANTS = listOf(Triple(1.0, 1.9, 0.0), Triple(1.12, 2.4, 0.0), Triple(1.05, 3.3, 0.55))
@@ -258,7 +289,7 @@ internal object Json {
             append("\"detector\":{\"label\":${s(v.detectorLabel)},\"score\":${Math.round(v.detectorScore * 1000) / 1000.0}},")
             val p = v.plate
             if (p == null) append("\"plate\":null,") else append(
-                "\"plate\":{\"number\":${s(p.number)},\"valid_format\":${p.validFormat},\"confidence\":${p.confidence}," +
+                "\"plate\":{\"number\":${s(p.number)},\"valid_format\":${p.validFormat},\"partial\":${p.partial},\"confidence\":${p.confidence}," +
                     "\"box\":${box(p.box)},\"plate_color\":${s(p.plateColor)},\"region\":${s(p.region)},\"usage\":${s(p.usage)}},")
             append("\"vehicle_type\":{\"category\":${s(v.type.category)},\"source\":${s(v.type.source)}," +
                 "\"electric\":${v.type.electric},\"compact_guess\":${v.type.compactGuess}},")

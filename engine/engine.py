@@ -27,8 +27,8 @@ class VehicleEngine:
         self.ocr = PlateOCR(os.path.join(models_dir, "plate_ocr.onnx"))
 
     # ---- 번호판 ----
-    def _try(self, crop, box, best, modes=None):
-        """조각 하나를 읽어 지금까지 최고 결과와 비교."""
+    def _try(self, crop, box, best, modes=None, partials=None):
+        """조각 하나를 읽어 지금까지 최고 결과와 비교. partials 에는 뒷자리 4자리 후보를 모은다."""
         h, w = crop.shape[:2]
         if crop.size == 0 or w < 10 or h < 5:
             return best
@@ -40,6 +40,10 @@ class VehicleEngine:
             parsed = plate_rules.parse(text)
             # 형식이 맞으면 가산점, 글자가 잘려 짧아진 결과보다 온전한 결과를 우선
             score = conf + (1.0 + 0.03 * len(text) if parsed else 0.0)
+            if partials is not None and not parsed:
+                tail = plate_rules.tail4(text)
+                if tail:
+                    partials.append((tail, conf, box, crop, two))
             if best is None or score > best["score"]:
                 best = {"text": text, "confidence": round(conf, 3), "valid_format": parsed is not None,
                         "parsed": parsed, "box": box, "score": score, "crop": crop, "two": two}
@@ -61,6 +65,7 @@ class VehicleEngine:
             img = bgr[max(0, y0):y1, max(0, x0):x1]
             ox, oy = max(0, x0), max(0, y0)
         best = None
+        partials = []
         ih, iw = img.shape[:2]
         # (1) 글자 모양으로 찾은 후보: 기울기를 바로잡아 똑바로 편 조각을 읽는다
         for (gx0, gy0, gx1, gy1, ang, hm) in char_group_candidates(img):
@@ -72,7 +77,7 @@ class VehicleEngine:
                 w = span * wmul; h = hm * hmul
                 ccx = cx - up * hm * np.sin(np.radians(ang)); ccy = cy - up * hm * np.cos(np.radians(ang))
                 crop = self._rect_crop(img, ccx, ccy, w, h, ang)
-                best = self._try(crop, box, best, modes)
+                best = self._try(crop, box, best, modes, partials)
         # (2) 경계·색으로 찾은 후보: 상자 오차를 감안해 크기/위치를 조금씩 바꿔 읽고, 기울어져 있으면 바로잡아서도 읽는다
         for (cx0, cy0, cx1, cy1) in find_plate_candidates(img):
             bw, bh = cx1 - cx0, cy1 - cy0
@@ -83,16 +88,36 @@ class VehicleEngine:
                 if crop.size == 0:
                     continue
                 box = (x0 + ox, y0 + oy, x1 + ox, y1 + oy)
-                best = self._try(crop, box, best)
+                best = self._try(crop, box, best, partials=partials)
                 if k < 2:
                     d = deskew(crop)
                     if d is not crop:
-                        best = self._try(d, box, best)
+                        best = self._try(d, box, best, partials=partials)
         # 번호판 규칙(앞 숫자 2~3자리 + 정해진 한글 40자 중 1자 + 숫자 4자리)에 맞지 않으면 번호를 내지 않는다
         # (Dustin 2026-12-07: 규칙에 안 맞는 번호는 '못 읽음'으로)
         if best and not best["valid_format"]:
-            return None
+            return self._partial(partials, ox, oy)
         return best
+
+    PARTIAL_MIN_CONF = 0.7   # 뒷자리 4자리만 낼 때 필요한 신뢰도 (그 후보들의 평균)
+
+    def _partial(self, partials, ox, oy):
+        """전체 번호가 규칙에 안 맞을 때: 여러 조각에서 같은 뒷자리 4자리가 확실하게 읽혔으면
+        'XXO1234' (앞 숫자·한글 모름) 로 낸다. 뒷자리 4자리만 알아도 차를 가려낼 수 있어서 (Dustin 2026-12-07).
+        뒷자리별로 신뢰도를 더해 가장 많이 지지받은 것을 고른다."""
+        if not partials:
+            return None
+        votes = {}
+        for tail, conf, *_ in partials:
+            votes[tail] = votes.get(tail, 0.0) + conf
+        tail = max(votes, key=votes.get)
+        mine = [p for p in partials if p[0] == tail]
+        conf = sum(p[1] for p in mine) / len(mine)
+        if conf < self.PARTIAL_MIN_CONF:
+            return None
+        _, c, box, crop, two = max(mine, key=lambda p: p[1])
+        return {"text": plate_rules.PARTIAL_PREFIX + tail, "confidence": round(conf, 3), "valid_format": False,
+                "partial": True, "parsed": None, "box": box, "score": conf, "crop": crop, "two": two}
 
     SMALL_CAR_W = 420   # 차 상자가 이보다 좁으면 번호판 글자가 10px 안팎이라 확대해서도 읽어 본다
     SMALL_PLATE_W = 110  # 찾은 번호판이 이보다 좁아도 확대해서 다시 읽어 본다 (차는 크게 잡혔지만 번호판이 작은 CCTV)
@@ -120,7 +145,7 @@ class VehicleEngine:
         parsed = plate_rules.parse(text)
         if parsed is None or text == plate["text"]:
             return plate
-        return {**plate, "text": text, "confidence": round(conf, 3), "valid_format": True, "parsed": parsed}
+        return {**plate, "text": text, "confidence": round(conf, 3), "valid_format": True, "partial": False, "parsed": parsed}
 
     # ---- 전체 ----
     def analyze(self, bgr, parking=False, stalls=None):
@@ -212,6 +237,7 @@ class VehicleEngine:
             "detector": {"label": v["label"], "score": round(v["score"], 3)},
             "plate": None if not plate else {
                 "number": plate["text"], "valid_format": plate["valid_format"],
+                "partial": bool(plate.get("partial")),   # True: 뒷자리 4자리만 확실 (XXO1234)
                 "confidence": plate["confidence"], "box": list(plate["box"]),
                 "plate_color": PLATE_COLOR_KO[plate_color],
                 "region": parsed["region"] if parsed else None,

@@ -131,7 +131,7 @@ class FolderWatcher(
         try {
             val cam = cameraFor(f.path)
             val r = engine.analyze(decodeForEngine(resolver, src), parking = true, stalls = cam?.second)
-            val plates = r.vehicles.mapNotNull { v -> v.plate?.takeIf { it.validFormat }?.number?.replace(" ", "") }
+            val plates = r.vehicles.mapNotNull { v -> v.plate?.takeIf { it.validFormat || it.partial }?.number?.replace(" ", "") }
             val summary = cctvSummary(r)
             cctvLog(f, r, cam?.second?.camera, plates)
             WatchState.add(WatchLog(now, f.display(), null, plates.firstOrNull(), summary = summary, uri = src, cameraId = cam?.first))
