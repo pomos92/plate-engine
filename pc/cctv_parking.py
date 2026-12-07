@@ -45,7 +45,7 @@ def settings_path():
 
 
 def load_settings():
-    s = {"camera": None, "parking_lines": True, "last_dir": "", "watch_dir": "", "watch_on": False}
+    s = {"camera": None, "parking_lines": True, "last_dir": "", "watch_dir": "", "watch_on": False, "watch_existing": False}
     try:
         with open(settings_path(), encoding="utf-8") as f:
             s.update(json.load(f))
@@ -209,8 +209,9 @@ class FolderWatcher:
     on_result(path, res, img, cfg) / on_error(path, err): 분석이 끝날 때마다 (감시 스레드에서) 부른다.
     """
 
-    def __init__(self, folder, settings, on_result=None, on_error=None, interval=2.0):
+    def __init__(self, folder, settings, on_result=None, on_error=None, interval=2.0, include_existing=False):
         self.folder = os.path.abspath(folder)
+        self.include_existing = include_existing
         self.settings, self.on_result, self.on_error = settings, on_result, on_error
         self.interval = interval
         self.stop_ev = threading.Event()
@@ -230,8 +231,27 @@ class FolderWatcher:
                         pass
         return out
 
+    def done_before(self):
+        """분석기록.csv 에 이미 있는 사진 (다시 켰을 때 같은 사진을 또 분석하지 않도록)"""
+        import csv
+        log = os.path.join(self.folder, RESULT_DIR, "분석기록.csv")
+        out = set()
+        try:
+            with open(log, encoding="utf-8-sig", newline="") as f:
+                for row in csv.DictReader(f):
+                    if row.get("사진"):
+                        out.add(os.path.normcase(os.path.join(self.folder, row["사진"])))
+        except OSError:
+            pass
+        return out
+
     def start(self):
-        self.seen = set(self.scan())
+        now = self.scan()
+        if self.include_existing:   # 이미 있던 사진도 분석 (단, 전에 분석한 사진은 빼고)
+            done = self.done_before()
+            self.seen = {p for p in now if os.path.normcase(p) in done}
+        else:
+            self.seen = set(now)
         self.pending = {}
         self.thread = threading.Thread(target=self.run, daemon=True)
         self.thread.start()
@@ -508,6 +528,9 @@ def run_gui(open_path=None, open_editor=False):
             self.watch_btn = tk.Button(row, text="감시 시작", font=BOLD, width=9, command=self.toggle_watch)
             self.watch_btn.pack(side="left", padx=4)
             tk.Button(row, text="폴더 선택", font=FONT, command=self.pick_watch_dir).pack(side="left", padx=4)
+            self.existing_var = tk.BooleanVar(value=self.settings.get("watch_existing", False))
+            tk.Checkbutton(row, text="이미 있던 사진도 분석", variable=self.existing_var, font=FONT, bg="#e8eefb",
+                           activebackground="#e8eefb", command=self.existing_changed).pack(side="left", padx=6)
             self.watch_lbl = tk.Label(row, font=FONT, bg="#e8eefb", anchor="w")
             self.watch_lbl.pack(side="left", fill="x", expand=True, padx=8)
             self.watcher = None
@@ -536,7 +559,7 @@ def run_gui(open_path=None, open_editor=False):
         def update_watch_label(self):
             d = self.settings.get("watch_dir") or ""
             if self.watcher:
-                txt = f"감시 중: {d}  ·  새 사진 {self.watcher.count}장 분석  ·  결과는 그 폴더의 {RESULT_DIR}"
+                txt = f"감시 중(하위 폴더 포함): {d}  ·  {self.watcher.count}장 분석  ·  결과는 {RESULT_DIR}"
             else:
                 txt = f"꺼짐: {d}" if d else "감시할 폴더를 고르세요. 새로 들어오는 사진을 바로 분석해요."
             self.watch_lbl.config(text=txt, fg="#0b5d1e" if self.watcher else "#334155")
@@ -550,7 +573,9 @@ def run_gui(open_path=None, open_editor=False):
             was_on = self.watcher is not None
             self.stop_watch()
             self.settings["watch_dir"] = d; save_settings(self.settings)
-            if was_on or messagebox.askyesno(APP_NAME, "이 폴더 감시를 지금 시작할까요?\n(이미 있는 사진은 건너뛰고, 새로 들어오는 사진만 분석해요)"):
+            ask = ("이 폴더 감시를 지금 시작할까요?\n(하위 폴더까지 모두 보고, " +
+                   ("이미 있던 사진도 분석해요)" if self.settings.get("watch_existing") else "이미 있던 사진은 건너뛰고 새로 들어오는 사진만 분석해요)"))
+            if was_on or messagebox.askyesno(APP_NAME, ask):
                 self.start_watch()
             self.update_watch_label()
 
@@ -567,6 +592,7 @@ def run_gui(open_path=None, open_editor=False):
         def start_watch(self):
             self.stop_watch()
             self.watcher = FolderWatcher(self.settings["watch_dir"], self.watch_settings,
+                                         include_existing=bool(self.settings.get("watch_existing")),
                                          on_result=lambda p, res, img, cfg: self.after(0, lambda: self.watch_result(p, res, img, cfg)),
                                          on_error=lambda p, e: self.after(0, lambda: self.status.config(text=f"감시: {os.path.basename(p)} 분석 못 함 ({e})")))
             self.watcher.start()
@@ -584,6 +610,11 @@ def run_gui(open_path=None, open_editor=False):
                     if c["camera"].strip() == part.strip():
                         return c, lines
             return cfg, lines
+
+        def existing_changed(self):
+            self.settings["watch_existing"] = bool(self.existing_var.get()); save_settings(self.settings)
+            if self.watcher:   # 바로 반영: 감시를 다시 시작
+                self.start_watch()
 
         def stop_watch(self):
             if self.watcher:

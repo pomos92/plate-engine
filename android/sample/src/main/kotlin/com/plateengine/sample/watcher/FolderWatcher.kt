@@ -73,7 +73,7 @@ class FolderWatcher(
     private fun scan(): List<Found> {
         val out = ArrayList<Found>()
         fun walk(dirId: String, path: List<String>, depth: Int) {
-            if (depth > 12) return
+            if (depth > 40) return
             for (e in watch.children(dirId)) {
                 if (e.isDir) {
                     if (!e.name.startsWith(".") && e.name != RESULT_DIR) walk(e.id, path + e.name, depth + 1)
