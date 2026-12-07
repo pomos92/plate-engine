@@ -88,8 +88,9 @@ class VehicleEngine:
                     d = deskew(crop)
                     if d is not crop:
                         best = self._try(d, box, best)
-        # 형식도 안 맞고 글자 수도 적으면 번호판을 못 찾은 것으로 본다 (가려진/흐린 번호판 등)
-        if best and not best["valid_format"] and len(best["text"]) < 5:
+        # 번호판 규칙(앞 숫자 2~3자리 + 정해진 한글 40자 중 1자 + 숫자 4자리)에 맞지 않으면 번호를 내지 않는다
+        # (Dustin 2026-12-07: 규칙에 안 맞는 번호는 '못 읽음'으로)
+        if best and not best["valid_format"]:
             return None
         return best
 

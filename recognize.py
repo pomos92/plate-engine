@@ -35,6 +35,8 @@ def draw(bgr, result, path):
         d.polygon([tuple(p) for p in st["polygon"]], outline=col, width=max(3, img.width // 300))
         cx = sum(p[0] for p in st["polygon"]) / len(st["polygon"]); cy = sum(p[1] for p in st["polygon"]) / len(st["polygon"])
         t = f'{st["stall"]}번 칸 · {"주차" if st["occupied"] else "빈칸"}'
+        bb = d.textbbox((cx, cy), t, font=font, anchor="mm")
+        cx += max(0, -bb[0] + 2) - max(0, bb[2] - img.width + 2)   # 사진 밖으로 잘리지 않게 안쪽으로
         bb = d.textbbox((cx, cy), t, font=font, anchor="mm"); d.rectangle(bb, fill=(0, 0, 0))
         d.text((cx, cy), t, font=font, fill=col, anchor="mm")
     pk = result.get("parking")

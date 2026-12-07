@@ -135,7 +135,7 @@ class VehicleEngineCore(private val ocr: PlateOcr) {
         }
         // 형식도 안 맞고 글자 수도 적으면 번호판을 못 찾은 것으로 본다 (가려진/흐린 번호판 등)
         val b = best
-        if (b != null && b.parsed == null && b.text.length < 5) return null
+        if (b != null && b.parsed == null) return null   // 번호판 규칙에 안 맞으면 번호를 내지 않는다 (Python 과 같음)
         return b
     }
 
