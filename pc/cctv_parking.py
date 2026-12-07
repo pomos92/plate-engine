@@ -68,8 +68,20 @@ def safe_name(name):
     return re.sub(r'[\\/:*?"<>|]+', "_", name).strip() or "카메라"
 
 
+# 예전에 같이 넣었던 칸 파일 (사용자가 고치지 않았으면 새 칸으로 바꿔 준다)
+OLD_PRESETS = {"공영주차장.json": {"f5a0f21325c4b25ebfda62e5c43d8a301d2b05f8"}}
+
+
+def _sha1(path):
+    import hashlib
+    with open(path, "rb") as f:
+        return hashlib.sha1(f.read()).hexdigest()
+
+
 def install_preset_cameras():
-    """프로그램에 같이 넣은 카메라 칸(pc/cameras)을 처음 한 번 칸 폴더에 복사한다. 지운 카메라는 다시 넣지 않는다."""
+    """프로그램에 같이 넣은 카메라 칸(pc/cameras)을 칸 폴더에 복사한다.
+    - 처음이면 넣는다. 지운 카메라는 다시 넣지 않는다.
+    - 새 버전에서 칸을 고쳤고, 사용자가 그 카메라를 직접 고치지 않았으면 새 칸으로 바꾼다."""
     import shutil
     src = os.path.join(ROOT, "pc", "cameras")
     if not os.path.isdir(src):
@@ -77,22 +89,33 @@ def install_preset_cameras():
     s = load_settings()
     new = []
     done = set(s.get("presets_done") or [])
+    known = dict(s.get("preset_sha") or {})   # 파일 이름 -> 마지막으로 넣은 칸 파일의 sha1
     d = data_dir("stalls")
     changed = False
     for f in sorted(os.listdir(src)):
-        if not f.lower().endswith(".json") or f in done:
+        if not f.lower().endswith(".json"):
             continue
-        if not os.path.exists(os.path.join(d, f)):
-            shutil.copy(os.path.join(src, f), os.path.join(d, f))
-            new.append(os.path.join(d, f))
+        sp, dp = os.path.join(src, f), os.path.join(d, f)
+        cur = _sha1(sp)
+        if f in done and known.get(f) == cur:
+            continue
+        if f in done and not os.path.exists(dp):   # 사용자가 지운 카메라
+            continue
+        installed = _sha1(dp) if os.path.exists(dp) else None
+        untouched = installed is None or installed == known.get(f) or installed in OLD_PRESETS.get(f, ())
+        if untouched and installed != cur:
+            shutil.copy(sp, dp)
+            if installed is None:
+                new.append(dp)
             jpg = os.path.splitext(f)[0] + ".jpg"
             if os.path.exists(os.path.join(src, jpg)):
                 shutil.copy(os.path.join(src, jpg), os.path.join(d, jpg))
-        done.add(f); changed = True
+        done.add(f); known[f] = cur; changed = True
     if changed:
-        if new and not s.get("camera"):   # 고른 카메라가 없으면 새로 넣은 카메라를 고른다
-            s["camera"] = new[0]
-        s["presets_done"] = sorted(done); save_settings(s)
+        cams = [x for x in os.listdir(d) if x.lower().endswith(".json")]
+        if new and not s.get("camera") and len(cams) == 1:   # 카메라가 하나뿐이면 그 카메라를 고른다
+            s["camera"] = os.path.join(d, cams[0])
+        s["presets_done"] = sorted(done); s["preset_sha"] = known; save_settings(s)
     return new
 
 

@@ -57,7 +57,8 @@ class VehicleDetector:
 
 
 def _merge(dets):
-    """점수 높은 순으로, 이미 고른 상자와 많이 겹치는(IoU>0.5 또는 작은 쪽의 85% 이상이 들어간) 상자는 버린다."""
+    """점수 높은 순으로, 이미 고른 상자와 많이 겹치는(IoU>0.5 또는 작은 쪽의 85% 이상이 들어간) 상자는 버린다.
+    단 큰 상자 안의 훨씬 작은 상자(뒤에 가려진 차)는 남긴다."""
     def area(b):
         return max(0, b[2] - b[0]) * max(0, b[3] - b[1])
     keep = []
@@ -68,8 +69,13 @@ def _merge(dets):
             c = k["box"]
             ix = max(0, min(b[2], c[2]) - max(b[0], c[0])); iy = max(0, min(b[3], c[3]) - max(b[1], c[1]))
             inter = ix * iy
-            if inter / max(1, area(b) + area(c) - inter) > 0.5 or inter / max(1, min(area(b), area(c))) > 0.85:
+            if inter / max(1, area(b) + area(c) - inter) > 0.5:
                 dup = True; break
+            if inter / max(1, min(area(b), area(c))) > 0.85:
+                # 이미 고른 큰 상자 안에 든 작은 상자: 크기가 절반도 안 되고 점수가 괜찮으면 뒤에 가려진 다른 차다
+                # (예: 밤에 나란히 선 SUV 가 옆 세단 상자 안에 들어가 보이는 경우). 아니면 같은 차의 중복.
+                if not (area(b) < 0.5 * area(c) and d["score"] >= TILE_MIN_SCORE):
+                    dup = True; break
         if not dup:
             keep.append(d)
     return sorted(keep, key=lambda d: -(d["box"][2] - d["box"][0]) * (d["box"][3] - d["box"][1]))
