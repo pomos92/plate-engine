@@ -12,7 +12,7 @@ from .plate_ocr import PlateOCR
 from .vehicle_color import classify_color, classify_plate_color
 from .vehicle_detector import VehicleDetector, VEHICLE_LABELS
 
-MODELS = os.path.join(os.path.dirname(__file__), "..", "models")
+MODELS = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "models"))
 
 PLATE_COLOR_KO = {"white": "흰색", "ev": "파란색(전기차)", "yellow": "노란색(영업용)",
                   "green": "녹색(구형)", "unknown": "알 수 없음"}

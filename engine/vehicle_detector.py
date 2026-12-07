@@ -12,8 +12,11 @@ VEHICLE_LABELS = {"car": "승용", "truck": "트럭", "bus": "버스", "motorcyc
 
 class VehicleDetector:
     def __init__(self, model_path, score_threshold=0.3):
+        # 파일을 직접 읽어 넘긴다: Windows 에서 MediaPipe 는 한글 등 ASCII 아닌 경로의 모델 파일을 열지 못한다
+        with open(model_path, "rb") as f:
+            model = f.read()
         opts = vision.ObjectDetectorOptions(
-            base_options=mp_python.BaseOptions(model_asset_path=model_path),
+            base_options=mp_python.BaseOptions(model_asset_buffer=model),
             score_threshold=score_threshold, max_results=20,
             category_allowlist=list(VEHICLE_LABELS))
         self.det = vision.ObjectDetector.create_from_options(opts)

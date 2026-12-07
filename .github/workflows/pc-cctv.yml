@@ -47,7 +47,9 @@ jobs:
           from tests.stall_test import lot
           cv2.imencode(".png", cv2.resize(lot(), (1280, 800)))[1].tofile("smoke/lot.png")
           PY
-          ./dist/PlateCCTV/PlateCCTV.exe --selftest smoke/lot.png smoke/result.json &
+          # 사용자 PC 처럼 한글이 들어간 폴더에서 실행해 본다 (MediaPipe 한글 경로 문제 재발 방지)
+          mkdir -p "kr/CCTV주차분석" && cp -r dist/PlateCCTV "kr/CCTV주차분석/"
+          "./kr/CCTV주차분석/PlateCCTV/PlateCCTV.exe" --selftest smoke/lot.png smoke/result.json &
           wait $!
           python - <<'PY'
           import json
@@ -60,7 +62,7 @@ jobs:
       - name: Smoke test (folder watch)
         timeout-minutes: 5
         run: |
-          ./dist/PlateCCTV/PlateCCTV.exe --watchtest smoke/watch smoke/lot.png smoke/watch_result.json &
+          "./kr/CCTV주차분석/PlateCCTV/PlateCCTV.exe" --watchtest "smoke/감시 폴더" smoke/lot.png smoke/watch_result.json &
           wait $!
           python - <<'PY'
           import json

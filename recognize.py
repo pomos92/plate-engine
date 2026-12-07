@@ -25,7 +25,9 @@ def draw(bgr, result, path):
     try:
         import glob, os
         f = glob.glob(os.path.join(os.path.dirname(__file__), "train", "fonts", "*Bold.ttf"))[0]
-        font = ImageFont.truetype(f, max(16, img.width // 50))
+        import io
+        with open(f, "rb") as fh:   # 경로 대신 내용으로 (한글 경로 안전)
+            font = ImageFont.truetype(io.BytesIO(fh.read()), max(16, img.width // 50))
     except Exception:
         font = ImageFont.load_default()
     for st in (result.get("stalls") or {}).get("stalls", []):   # 카메라별 주차칸: 빈칸 초록, 주차 빨강
